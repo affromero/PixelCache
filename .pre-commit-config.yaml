@@ -7,10 +7,10 @@ repos:
       rev: v5.0.0
       hooks:
           - id: trailing-whitespace
-            exclude: ^.*.torrent|^/cli/unittests/|poetry.lock|unittest_logs/
+            exclude: ^.*.torrent|^/cli/unittests/|poetry.lock
 
           - id: end-of-file-fixer
-            exclude: ^.*.torrent|^.*.pkl|^.*\.egg-info/|unittest_logs/
+            exclude: ^.*.torrent|^.*.pkl|^.*\.egg-info/
 
           - id: mixed-line-ending
             args: [--fix, lf]
@@ -41,7 +41,7 @@ repos:
     #       # pre-commit's default_language_version, see
     #       # https://pre-commit.com/#top_level-default_language_version
     #         language_version: python3.10
-    #         exclude: ^dependencies/|^experiments/dependencies/|^experiments/|poetry\.lock|tools/generative/pipelines/|configs/hax_ml/|unittest_logs/
+    #         exclude: ^dependencies/|^experiments/dependencies/|^experiments/|poetry\.lock|tools/generative/pipelines/|configs/hax_ml/
     #         args: [--line-length=79, --target-version=py310, --quiet]
 
     - repo: https://github.com/executablebooks/mdformat
