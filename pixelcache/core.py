@@ -18,9 +18,9 @@ import numpy as np
 import torch
 import xxhash
 from beartype import beartype
+from jaxtyping import Bool, Float, UInt8
 from klogr import get_logger
 from klogr.path import path_basename, path_stat
-from jaxtyping import Bool, Float, UInt8
 from matplotlib import colormaps
 from PIL import Image, ImageOps
 from torchvision.transforms import functional as TF

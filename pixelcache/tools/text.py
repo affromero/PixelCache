@@ -5,8 +5,8 @@ from typing import Literal
 import numpy as np
 import torch
 from beartype import beartype
-from klogr import get_logger
 from jaxtyping import jaxtyped
+from klogr import get_logger
 from PIL import Image, ImageDraw, ImageFont
 
 from .image import ImageSize, read_image

@@ -4,8 +4,8 @@ import cv2
 import numpy as np
 import torch
 from beartype import beartype
-from klogr import get_logger
 from jaxtyping import Bool, Float, Int64, UInt8, jaxtyped
+from klogr import get_logger
 from PIL import Image
 
 from pixelcache.tools.bbox import bbox_iou, crop_from_bbox

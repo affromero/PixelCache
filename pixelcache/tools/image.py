@@ -10,8 +10,8 @@ import numpy as np
 import torch
 import torchvision.utils as tv
 from beartype import beartype
-from klogr.path import path_exists
 from jaxtyping import Bool, Float, UInt8, jaxtyped
+from klogr.path import path_exists
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from pydantic import ConfigDict

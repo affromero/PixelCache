@@ -1,5 +1,17 @@
 # Changelog
 
+## \[0.1.1\] - 2026-05-28
+
+### Changed
+
+- Relaxed the `torch` / `torchvision` lower bounds from `>=2.4.1` / `>=0.19.1`
+  to `>=2.0` / `>=0.15`. The previous floor was introduced incidentally during
+  a packaging change, not by any API requirement. The only version-sensitive
+  call is `decode_jpeg(..., device=...)` in `read_image`, which needs
+  torchvision `>=0.15` (torch `>=2.0`); every other torch/torchvision symbol
+  used is far older. This unblocks installs on torch 2.0–2.3 environments
+  (e.g. pinned to an older CUDA build) that the previous floor excluded.
+
 ## \[0.1.0\] - 2026-05-14
 
 This is a breaking refactor relative to `0.0.x`. `pixelcache` was a pre-1.0
