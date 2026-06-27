@@ -179,6 +179,59 @@ def textsize(text: str, font: ImageFont.FreeTypeFont) -> tuple[int, int]:
     return round(width), round(height)
 
 
+def _wrap_text_to_width(
+    *,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+) -> list[str]:
+    """Wrap text to ``max_width``, splitting oversized words if needed."""
+    lines: list[str] = []
+    for raw_line in text.split("\n"):
+        words = raw_line.split()
+        if not words:
+            lines.append("")
+            continue
+        current_line = ""
+        for word in words:
+            test_line = (
+                word if current_line == "" else f"{current_line} {word}"
+            )
+            width, _ = textsize(test_line, font=font)
+            if width <= max_width:
+                current_line = test_line
+                continue
+            if current_line != "":
+                lines.append(current_line)
+            current_line = word
+            while (
+                textsize(current_line, font=font)[0] > max_width
+                and len(current_line) > 1
+            ):
+                split_at = len(current_line) - 1
+                while (
+                    split_at > 1
+                    and textsize(current_line[:split_at], font=font)[0]
+                    > max_width
+                ):
+                    split_at -= 1
+                lines.append(current_line[:split_at])
+                current_line = current_line[split_at:]
+        lines.append(current_line)
+    return lines or [""]
+
+
+def _wrapped_text_extent(
+    *,
+    lines: list[str],
+    font: ImageFont.FreeTypeFont,
+) -> tuple[int, int, int]:
+    """Return ``(max_width, line_height, total_height)`` for wrapped text."""
+    line_height = max(textsize("Ag", font=font)[1], 1)
+    max_width = max(textsize(line, font=font)[0] for line in lines)
+    return max_width, line_height, line_height * len(lines)
+
+
 @jaxtyped(typechecker=beartype)
 def display_string(
     *,
@@ -191,6 +244,7 @@ def display_string(
     foreground: tuple[int, int, int] = (0, 0, 0),
     words_per_line: int | None = None,
     scale_font_size: float = 0.5,
+    padding: int = 0,
 ) -> tuple[Image.Image, int]:
     """Create a black image with wrapped text, adjusting the font size and justification.
 
@@ -203,6 +257,7 @@ def display_string(
         background (Tuple[int, int, int], optional): Background color of the image. Defaults to (255, 255, 255).
         foreground (Tuple[int, int, int], optional): Foreground color of the text. Defaults to (0, 0, 0).
         words_per_line (int, optional): Number of words per line. Defaults to None.
+        padding: Inner padding in pixels on every side. Defaults to 0.
 
     Returns:
         Image.Image: A PIL Image object with the text rendered on it.
@@ -215,6 +270,9 @@ def display_string(
     _image_size = (size.width, size.height)
     img = Image.new("RGB", _image_size, color=background)
     draw = ImageDraw.Draw(img)
+    inner_padding = max(0, padding)
+    available_width = max(1, _image_size[0] - 2 * inner_padding)
+    available_height = max(1, _image_size[1] - 2 * inner_padding)
 
     # Text Wrapping
     if words_per_line is not None:
@@ -227,65 +285,58 @@ def display_string(
             ]
         )
 
-    text_per_lines = text.split("\n")
-    longest_line = max(text_per_lines, key=lambda x: len(x))
-
     if force_size is not None:
-        font_size = force_size
+        font_size = max(1, force_size)
     else:
         # Load the default font
         initial_font_size = font_size = 5  # will be increase to fit the text
-        font = ImageFont.truetype(font_path, size=font_size)
-        # Estimate maximum font size
-        last_font_size = font_size
+        last_good_size = font_size
         while True:
-            test_size = textsize(longest_line, font=font)
-            if test_size[0] > _image_size[0] or test_size[1] > _image_size[1]:
+            font = ImageFont.truetype(font_path, size=font_size)
+            wrapped_lines = _wrap_text_to_width(
+                text=text,
+                font=font,
+                max_width=available_width,
+            )
+            max_width, _, total_height = _wrapped_text_extent(
+                lines=wrapped_lines,
+                font=font,
+            )
+            if max_width > available_width or total_height > available_height:
                 break
+            last_good_size = font_size
             font_size = max(
                 initial_font_size, font_size + 1
             )  # Increase font size until it fits
-            if font_size == last_font_size:
-                break
-            last_font_size = font_size
-            font = ImageFont.truetype(font_path, size=font_size)
 
-        font_size = round(
-            font_size * scale_font_size
+        font_size = max(
+            1,
+            round(last_good_size * scale_font_size),
         )  # Slightly reduce font size for better fit
     font = ImageFont.truetype(font_path, size=font_size)
 
-    lines = []
-
-    for line in text.split("\n"):
-        words = line.split()
-        current_line: list[str] = []
-        for word in words:
-            test_line = " ".join([*current_line, word])
-            width, _ = textsize(test_line, font=font)
-            if width <= _image_size[0]:
-                current_line.append(word)
-            else:
-                lines.append(" ".join(current_line))
-                current_line = [word]
-        lines.append(" ".join(current_line))
+    lines = _wrap_text_to_width(
+        text=text,
+        font=font,
+        max_width=available_width,
+    )
 
     # Determine vertical position for central alignment
-    total_height = len(lines) * textsize(lines[0], font=font)[1]
-    current_y = (_image_size[1] - total_height) // 2
+    _, line_height, total_height = _wrapped_text_extent(lines=lines, font=font)
+    current_y = inner_padding + max(0, (available_height - total_height) // 2)
 
     # Draw text onto the image
     for line in lines:
         width, height = textsize(line, font=font)
         if justification == "center":
-            x = (_image_size[0] - width) // 2
+            x = inner_padding + (available_width - width) // 2
         elif justification == "right":
-            x = _image_size[0] - width
+            x = inner_padding + available_width - width
         else:
-            x = 0  # 'left' justification is default
+            x = inner_padding  # 'left' justification is default
 
         draw.text((x, current_y), line, font=font, fill=foreground)
-        current_y += height
+        current_y += max(height, line_height)
 
     return img, font_size
 
