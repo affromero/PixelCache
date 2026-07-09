@@ -1,5 +1,14 @@
 # Changelog
 
+## \[0.1.3\] - 2026-07-09
+
+### Fixed
+
+- Ship PEP 561 typing metadata (`py.typed`) and a top-level
+  `pixelcache.__init__` stub that re-exports the public API. Installed
+  consumers no longer need local mypy overlay stubs for `HashableImage`,
+  `ImageSize`, or the other canonical top-level exports.
+
 ## \[0.1.2\] - 2026-05-28
 
 ### Changed
