@@ -1,5 +1,13 @@
 # Changelog
 
+## \[0.1.4\] - 2026-07-09
+
+### Fixed
+
+- Raise the `klogr` lower bound to `>=0.2.1` so installed
+  `pixelcache` consumers receive the typed `klogr` release required by
+  the top-level `pixelcache` stub.
+
 ## \[0.1.3\] - 2026-07-09
 
 ### Fixed
