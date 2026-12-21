@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pixelcache import HashableImage
+from pixelcache.examples import visuals
+
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import numpy as np
+    import pytest
     import torch
     from jaxtyping import Float, UInt8
     from PIL import Image
@@ -29,6 +35,18 @@ def test_imports_all_public_names() -> None:
     )
     for name in expected:
         assert hasattr(pixelcache, name), f"missing public symbol: {name}"
+
+
+def test_examples_load_bundled_assets_outside_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    visuals.main()
+    for name in ("transformations.png", "mask_workflow.png"):
+        image = HashableImage(tmp_path / name)
+        assert image.is_rgb()
+        assert image.size().width > 0
+        assert image.size().height > 0
 
 
 def test_construct_from_numpy(

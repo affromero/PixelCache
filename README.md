@@ -90,7 +90,7 @@ debug   = img.blend(mask.to_rgb(), alpha=0.45, with_bbox=False)
 region  = img.crop_from_mask(mask)                          # send `region` to your model
 ```
 
-The full reproducible generator for both PNGs lives in [`pixelcache/examples/visuals.py`](pixelcache/examples/visuals.py).
+Run `uv run python -m pixelcache.examples.visuals` to generate both PNGs in the current directory. See [the generator](src/pixelcache/examples/visuals.py).
 
 ## Installation
 
@@ -158,15 +158,14 @@ image.save("/path/to/out.png")
 Blending two images and saving an annotated comparison grid:
 
 ```python
-from pathlib import Path
-
 from klogr import get_logger
 from pixelcache import HashableDict, HashableImage, HashableList
+from pixelcache.examples import DEMO_IMAGE
 
 logger = get_logger()
 
 image0 = "https://images.pexels.com/photos/28811907/pexels-photo-28811907/free-photo-of-majestic-elk-standing-in-forest-clearing.jpeg"
-image1 = Path("pixelcache") / "assets" / "pixel_cache.png"
+image1 = DEMO_IMAGE
 
 images_hash = [HashableImage(image) for image in [image0, image1]]
 for image in images_hash:
@@ -189,29 +188,28 @@ output_debug = HashableDict({
     "blended_image":           HashableList([blended]),
     "blended_image_binarized": HashableList([blended_bin]),
 })
-output = image1.parent / f"{image1.stem}_demo_blend.jpg"
+output = "pixel_cache_demo_blend.jpg"
 HashableImage.make_image_grid(
     output_debug, orientation="horizontal", with_text=True,
 ).save(output)
 logger.success(f"Output saved to: {output}")
 ```
 
-![Blending demo output](pixelcache/assets/pixel_cache_demo_blend.jpg)
+![Blending demo output](src/pixelcache/assets/pixel_cache_demo_blend.jpg)
 
 ## Usage Example 2 — Mask → BBox → Crop / Uncrop
 
 Pull a binary mask off a reference image, crop the reference by the mask, then place the crop back onto a base image using `mask2bbox`. Any chain that produces a `HashableImage` in binary `"1"` mode works as the mask input.
 
 ```python
-from pathlib import Path
-
 from klogr import get_logger
 from pixelcache import HashableDict, HashableImage, HashableList, ImageSize
+from pixelcache.examples import DEMO_IMAGE
 
 logger = get_logger()
 
 image0 = "https://images.pexels.com/photos/18624700/pexels-photo-18624700/free-photo-of-a-vintage-typewriter.jpeg"
-image1 = Path("pixelcache") / "assets" / "pixel_cache.png"
+image1 = DEMO_IMAGE
 
 images_hash = [HashableImage(image) for image in [image0, image1]]
 image_size = images_hash[1].size()
@@ -242,16 +240,16 @@ output_debug = HashableDict({
     "cropped_image":   HashableList([cropped.resize(image_size)]),
     "uncropped_image": HashableList([uncropped]),
 })
-output = image1.parent / f"{image1.stem}_demo_cropUncrop.jpg"
+output = "pixel_cache_demo_cropUncrop.jpg"
 HashableImage.make_image_grid(
     output_debug, orientation="horizontal", with_text=True,
 ).save(output)
 logger.success(f"Output saved to: {output}")
 ```
 
-![Crop / uncrop demo output](pixelcache/assets/pixel_cache_demo_cropUncrop.jpg)
+![Crop / uncrop demo output](src/pixelcache/assets/pixel_cache_demo_cropUncrop.jpg)
 
-> Both examples are runnable as-is from `pixelcache/examples/`.
+> Run `uv run python -m pixelcache.examples.blend` or `uv run python -m pixelcache.examples.crop_uncrop`. Both save the result in the current directory.
 
 ## Project conventions
 
@@ -259,7 +257,7 @@ This project follows [`CLAUDE.md`](CLAUDE.md): jaxtyping shape/dtype annotations
 
 ## Contributing
 
-Contributions are welcome. Open an issue or submit a pull request — `pre-commit run --all-files` and `pytest tests/` must both pass.
+Run `uv sync` to install the package from `src/pixelcache/`. Before opening a pull request, run `uv run pre-commit run --all-files` and `uv run pytest tests/`.
 
 ## License
 

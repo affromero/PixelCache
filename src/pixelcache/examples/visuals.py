@@ -1,6 +1,6 @@
 """Regenerate the visual examples used in `README.md`.
 
-Produces two PNGs under ``pixelcache/assets/``:
+Produces two PNGs in the current working directory.
 
 * ``transformations.png`` — color / threshold / palette / geometric ops
   arranged as a 4x2 grid driven entirely by ``HashableImage`` methods.
@@ -18,15 +18,13 @@ import numpy as np
 from klogr import get_logger
 
 from pixelcache import HashableImage, ImageSize
+from pixelcache.examples import DEMO_IMAGE
 
 logger = get_logger()
 
-ASSETS = "pixelcache/assets"
-SOURCE = f"{ASSETS}/pixel_cache.png"
-
 
 def _transformations_grid(out_path: str) -> None:
-    src = HashableImage(SOURCE).resize(ImageSize(height=192, width=192))
+    src = HashableImage(DEMO_IMAGE).resize(ImageSize(height=192, width=192))
 
     row1 = {
         "original": [src],
@@ -69,7 +67,7 @@ def _transformations_grid(out_path: str) -> None:
 
 
 def _mask_workflow(out_path: str) -> None:
-    photo = HashableImage(SOURCE).resize(ImageSize(height=256, width=256))
+    photo = HashableImage(DEMO_IMAGE).resize(ImageSize(height=256, width=256))
     h, w = photo.size().height, photo.size().width
     mask_np = np.zeros((h, w), dtype=np.uint8)
     mask_np[h // 4 : 3 * h // 4, w // 4 : 3 * w // 4] = 255
@@ -95,8 +93,8 @@ def _mask_workflow(out_path: str) -> None:
 
 def main() -> None:
     """Regenerate every visual asset referenced from `README.md`."""
-    _transformations_grid(f"{ASSETS}/transformations.png")
-    _mask_workflow(f"{ASSETS}/mask_workflow.png")
+    _transformations_grid("transformations.png")
+    _mask_workflow("mask_workflow.png")
 
 
 if __name__ == "__main__":

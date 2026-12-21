@@ -37,6 +37,12 @@ readme = "README.md"
 requires-python = ">=3.10"
 version = "0.1.4"
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/pixelcache"]
+
+[tool.mypy]
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
