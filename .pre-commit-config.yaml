@@ -131,15 +131,15 @@ repos:
 
     - repo: https://github.com/astral-sh/ruff-pre-commit
       # Ruff version.
-      rev: v0.8.6
+      rev: v0.17.7
       hooks:
         # Run the linter.
-          - id: ruff
-            args: [--fix, --unsafe-fixes, --select, ALL, --ignore, 'C901,F722,F821,D401,D211,D101,D417,D100,D404,D104,E501,D205,D213,D203,T201,COM812,ISC001,G004,NPY002,PLR0913,PLR2004,PLR0915,PLR0912,ERA001,S310,S607,S603,ANN401,RUF012,PERF401,SIM115,PERF203,PLW2901,TCH010,PLR0911,N812,SLF001,TRY301']
+          - id: ruff-check
+            args: [--fix, --unsafe-fixes]
             exclude: ^dependencies/|^experiments/|poetry\.lock|tools/generative/pipelines/
         # Run the formatter.
           - id: ruff-format
-            # args: [--fix, --unsafe-fixes, --select, 'C,I,D,E,F', --ignore, 'C901,F722,F821,D401,D211,D101,D417,D100,D404,D104,E501,D205,D213,D203']
+            types_or: [python, pyi, jupyter]
             exclude: ^dependencies/|^experiments/|poetry\.lock|tools/generative/pipelines/
         # ignore F722: jaxtyping annotations
         # ignore F821: jaxtyping annotations with the name in strings
@@ -173,7 +173,7 @@ repos:
         # ignore SIM115: Use a context manager for opening files
         # ignore PERF203: `try`-`except` within a loop incurs performance overhead
         # ignore PLW2901: `for` loop variable overwritten by assignment target
-        # ignore TCH010: Invalid string member in `X | Y`-style union type
+        # ignore TC010: Invalid string member in `X | Y`-style union type
         # ignore PLR0911: Too many return statements
         # ignore N812: Lowercase `functional` imported as non-lowercase `F`
         # ignore SLF001: Private member accessed
@@ -185,22 +185,20 @@ repos:
     #       - id: poetry-types
 
     - repo: https://github.com/pre-commit/mirrors-mypy
-      rev: v1.14.1
+      rev: v2.4.1
       hooks:
           - id: mypy
-            name: mypy
-            entry: mypy
-            language: python
-            types_or: [python, pyi]
-            exclude: poetry\.lock|configs/hax_ml/
-            require_serial: true
-            # args: [--strict, --ignore-missing-imports]
-            args: [--ignore-missing-imports, --scripts-are-modules, --install-types, --non-interactive, --warn-unused-ignores, --show-error-codes, --check-untyped-defs,
-                --disallow-incomplete-defs]
-            additional_dependencies:
-                - pydantic
-                - types-requests
-            # mypy --install-types
+            name: mypy (Python)
+            types_or: [python]
+            args: &mypy-args [--ignore-missing-imports, --scripts-are-modules, --install-types, --non-interactive, --warn-unused-ignores, --show-error-codes,
+                --check-untyped-defs, --disallow-incomplete-defs]
+            additional_dependencies: &mypy-deps [pydantic, types-requests]
+          # Passing __init__.py and __init__.pyi together duplicates the module.
+          - id: mypy
+            name: mypy (stubs)
+            types_or: [pyi]
+            args: *mypy-args
+            additional_dependencies: *mypy-deps
 
 
     # - repo: https://github.com/oxsecurity/megalinter # sudo apt install npm && sudo npm install mega-linter-runner -g

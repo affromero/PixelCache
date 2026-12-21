@@ -95,6 +95,6 @@ def test_read_image_jpeg_under_500ms(large_rgb_jpg: str) -> None:
         _ = read_image(large_rgb_jpg)
     elapsed = time.perf_counter() - t0
     per_read_ms = (elapsed / iterations) * 1000
-    assert (
-        per_read_ms < 500.0
-    ), f"read_image regressed to {per_read_ms:.1f}ms/call (budget: <500ms)"
+    assert per_read_ms < 500.0, (
+        f"read_image regressed to {per_read_ms:.1f}ms/call (budget: <500ms)"
+    )
