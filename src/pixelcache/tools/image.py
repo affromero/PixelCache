@@ -871,59 +871,76 @@ def resize_image(
     mode: str,
     resize_min_max: Literal["min", "max"] = "min",
     modulo: int = 16,
-) -> Float[torch.Tensor, "b c h1 w1"]:
-    """Resizes the provided image to a specified resolution while maintaining.
-
-        the aspect ratio.
-
-    The function supports resizing based on either the minimum or maximum
-        dimension and it
-    can utilize different modes of interpolation.
+    *,
+    antialias: bool = False,
+) -> Float[torch.Tensor, "b c h1 w1"] | Bool[torch.Tensor, "b 1 h1 w1"]:
+    """Resize an image or binary mask tensor to a target resolution.
 
     Args:
-        input_image (ImageType): The input image to be resized.
-        resolution (Union[int, None, ImageSize]): The target resolution to
-            resize the image to.
-                                                   Can be an integer, None,
-            or an ImageSize object.
-        mode (str): The interpolation mode to use during resizing.
-        resize_min_max (str): Determines whether to resize based on the
-            minimum or maximum dimension.
-        modulo (int): The value to round the dimensions to after resizing.
+        tensor: Input floating image (`b c h w`) or boolean mask (`b 1 h w`).
+        resolution: Target resolution as an integer edge length, `None` to
+            round dimensions to `modulo`, or an integer `ImageSize`.
+        mode: Interpolation mode passed to `torch.nn.functional.interpolate`.
+        resize_min_max: Whether integer `resolution` constrains the minimum or
+            maximum spatial dimension.
+        modulo: Alignment divisor when `resolution` is an integer or `None`.
+        antialias: Enable anti-aliasing for bilinear or bicubic interpolation.
+            Half-precision inputs are promoted to `float32` on the same device
+            for interpolation and cast back.
 
     Returns:
-        Tensor: The resized image as a tensor object.
+        Resized tensor preserving batch, channel, device, dtype, and gradients.
+
+    Raises:
+        ValueError: If `resolution` is a normalized `ImageSize`.
 
     """
     height, width = tensor.shape[-2:]
-    height = float(height)
-    width = float(width)
-    is_bool = False
-    if tensor.dtype == torch.bool:
-        tensor = tensor.float().repeat(1, 3, 1, 1)
-        is_bool = True
+    is_bool = tensor.dtype == torch.bool
+    work: torch.Tensor = tensor.float() if is_bool else tensor
     if resolution is None:
-        # resize divisible by modulo
-        height = round(np.round(height / modulo)) * modulo
-        width = round(np.round(width / modulo)) * modulo
+        target_height = round(np.round(float(height) / modulo)) * modulo
+        target_width = round(np.round(float(width) / modulo)) * modulo
     elif isinstance(resolution, ImageSize):
-        height, width = resolution.height, resolution.width
+        if resolution.is_normalized:
+            msg = (
+                "resolution ImageSize must use positive integers: "
+                f"{resolution}"
+            )
+            raise ValueError(msg)
+        target_height = int(resolution.height)
+        target_width = int(resolution.width)
     else:
         if resize_min_max == "min":
-            k = float(resolution) / min(height, width)  # resize with min
+            k = float(resolution) / float(min(height, width))
         else:
-            k = float(resolution) / max(height, width)  # resize with max
-        height *= k
-        width *= k
-        height = round(np.round(height / modulo)) * modulo
-        width = round(np.round(width / modulo)) * modulo
-    output: Float[torch.Tensor, "b c h1 w1"] = torch.nn.functional.interpolate(
-        tensor,
-        size=(height, width),
-        mode=mode,
-    )
+            k = float(resolution) / float(max(height, width))
+        target_height = round(np.round(float(height) * k / modulo)) * modulo
+        target_width = round(np.round(float(width) * k / modulo)) * modulo
+
+    cast_dtype: torch.dtype | None = None
+    if antialias and work.dtype in {torch.float16, torch.bfloat16}:
+        cast_dtype = work.dtype
+        work = work.to(dtype=torch.float32)
+
+    if antialias:
+        output = torch.nn.functional.interpolate(
+            work,
+            size=(target_height, target_width),
+            mode=mode,
+            antialias=True,
+        )
+    else:
+        output = torch.nn.functional.interpolate(
+            work,
+            size=(target_height, target_width),
+            mode=mode,
+        )
+
+    if cast_dtype is not None:
+        output = output.to(dtype=cast_dtype)
     if is_bool:
-        return output.bool()[:, :1, :, :]
+        return output.bool()
     return output
 
 

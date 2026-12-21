@@ -1,0 +1,312 @@
+"""Behavioral tests for ML bucketing, EXIF/mask IO, dedup, and sampling."""
+
+from __future__ import annotations
+
+import random
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+import torch
+from PIL import Image
+from torch.utils.data import DataLoader
+
+from pixelcache import (
+    BucketBatchSampler,
+    ImageDataset,
+    ImageSample,
+    ImageSize,
+    SourceFileChangedError,
+    choose_bucket,
+)
+from pixelcache.ml.io import EXIF_ORIENTATION_TAG, read_image_header_size
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _save_solid_png(
+    path: Path,
+    height: int,
+    width: int,
+    color: tuple[int, int, int],
+) -> None:
+    arr = np.full((height, width, 3), color, dtype=np.uint8)
+    Image.fromarray(arr).save(path)
+
+
+def test_choose_bucket_selects_nearest_log_aspect_with_stable_ties() -> None:
+    portrait = ImageSize(height=64, width=32)
+    landscape = ImageSize(height=32, width=64)
+    square = ImageSize(height=48, width=48)
+
+    assert (
+        choose_bucket(
+            ImageSize(height=100, width=100),
+            [portrait, landscape],
+        )
+        == 0
+    )
+    assert (
+        choose_bucket(
+            ImageSize(height=100, width=100),
+            [landscape, portrait],
+        )
+        == 0
+    )
+    assert (
+        choose_bucket(
+            ImageSize(height=120, width=55),
+            [landscape, square, portrait],
+        )
+        == 2
+    )
+
+    with pytest.raises(ValueError, match="non-empty"):
+        choose_bucket(square, [])
+
+
+def test_exif_orientation_swaps_header_and_keeps_image_mask_aligned(
+    tmp_path: Path,
+) -> None:
+    # Stored pixels: height=20, width=40 with a bright top-left quadrant.
+    # EXIF orientation 6 rotates 90 degrees clockwise -> oriented size (40, 20)
+    # and the bright quadrant moves to the top-right.
+    raw_rgb = np.zeros((20, 40, 3), dtype=np.uint8)
+    raw_rgb[:10, :20, :] = 255
+    raw_mask = np.zeros((20, 40), dtype=np.uint8)
+    raw_mask[:10, :20] = 255
+
+    exif = Image.Exif()
+    exif[EXIF_ORIENTATION_TAG] = 6
+
+    img_path = tmp_path / "oriented.jpg"
+    mask_path = tmp_path / "oriented_mask.jpg"
+    Image.fromarray(raw_rgb).save(
+        img_path, quality=100, subsampling=0, exif=exif
+    )
+    Image.fromarray(raw_mask).save(
+        mask_path, quality=100, subsampling=0, exif=exif
+    )
+
+    assert read_image_header_size(img_path) == ImageSize(height=40, width=20)
+    assert read_image_header_size(mask_path) == ImageSize(height=40, width=20)
+
+    buckets = [
+        ImageSize(height=20, width=40),
+        ImageSize(height=40, width=20),
+    ]
+    ds = ImageDataset(
+        [ImageSample(path=img_path, caption="rot", mask_path=mask_path)],
+        buckets,
+    )
+    assert ds.bucket_indices == (1,)
+    item = ds[0]
+    assert item["image"].shape == (3, 40, 20)
+    assert item["mask"].shape == (1, 40, 20)
+    assert item["has_mask"] is True
+    # After 90 deg CW rotation, bright region occupies rows 0..20, cols 10..20.
+    assert float(item["image"][:, 2:18, 12:18].mean()) > 0.9
+    assert float(item["image"][:, 2:18, 2:8].mean()) < 0.1
+    assert bool(item["mask"][0, 2:18, 12:18].all())
+    assert not bool(item["mask"][0, 2:18, 2:8].any())
+
+
+def test_indexing_rejects_mismatched_mask_dimensions(tmp_path: Path) -> None:
+    img_path = tmp_path / "img.png"
+    mask_path = tmp_path / "mask.png"
+    _save_solid_png(img_path, 24, 32, (10, 20, 30))
+    Image.fromarray(np.zeros((20, 32), dtype=np.uint8)).save(mask_path)
+
+    with pytest.raises(ValueError, match="Mask dimensions"):
+        ImageDataset(
+            [ImageSample(path=img_path, caption="bad", mask_path=mask_path)],
+            [ImageSize(height=16, width=16)],
+        )
+
+
+def test_grayscale_rgba_and_8bit_mask_threshold(tmp_path: Path) -> None:
+    gray_path = tmp_path / "gray.png"
+    rgba_path = tmp_path / "rgba.png"
+    mask_path = tmp_path / "mask.png"
+
+    gray_arr = np.full((16, 16), 100, dtype=np.uint8)
+    Image.fromarray(gray_arr).save(gray_path)
+
+    rgba_arr = np.zeros((16, 16, 4), dtype=np.uint8)
+    rgba_arr[..., 0] = 255
+    rgba_arr[..., 3] = 128
+    Image.fromarray(rgba_arr).save(rgba_path)
+
+    mask_arr = np.full((16, 16), 127, dtype=np.uint8)
+    mask_arr[:, 8:] = 128
+    Image.fromarray(mask_arr).save(mask_path)
+
+    buckets = [ImageSize(height=16, width=16)]
+    ds = ImageDataset(
+        [
+            ImageSample(path=gray_path, caption="g", mask_path=mask_path),
+            ImageSample(path=rgba_path, caption="a"),
+        ],
+        buckets,
+    )
+
+    gray_item = ds[0]
+    assert gray_item["image"].shape == (3, 16, 16)
+    assert gray_item["image"].dtype == torch.float32
+    torch.testing.assert_close(
+        gray_item["image"],
+        torch.full((3, 16, 16), 100.0 / 255.0),
+    )
+    assert gray_item["has_mask"] is True
+    assert not bool(gray_item["mask"][0, :, :8].any())
+    assert bool(gray_item["mask"][0, :, 8:].all())
+
+    rgba_item = ds[1]
+    assert rgba_item["image"].shape == (3, 16, 16)
+    assert float(rgba_item["image"][0].mean()) == pytest.approx(1.0)
+    assert float(rgba_item["image"][1:].mean()) == pytest.approx(0.0)
+    assert rgba_item["has_mask"] is False
+    assert bool(rgba_item["mask"].all())
+
+
+def test_exact_deduplication_preserves_distinct_captions_and_masks(
+    tmp_path: Path,
+) -> None:
+    img_one = tmp_path / "one.png"
+    img_copy = tmp_path / "one_copy.png"
+    mask_one = tmp_path / "m1.png"
+    mask_copy = tmp_path / "m1_copy.png"
+    mask_two = tmp_path / "m2.png"
+
+    _save_solid_png(img_one, 16, 16, (50, 60, 70))
+    img_copy.write_bytes(img_one.read_bytes())
+
+    m1_arr = np.zeros((16, 16), dtype=np.uint8)
+    m1_arr[:8, :] = 255
+    Image.fromarray(m1_arr).save(mask_one)
+    mask_copy.write_bytes(mask_one.read_bytes())
+
+    m2_arr = np.zeros((16, 16), dtype=np.uint8)
+    m2_arr[8:, :] = 255
+    Image.fromarray(m2_arr).save(mask_two)
+
+    samples = [
+        ImageSample(path=img_one, caption="cat", mask_path=mask_one),
+        ImageSample(path=img_copy, caption="cat", mask_path=mask_copy),
+        ImageSample(path=img_copy, caption="dog", mask_path=mask_copy),
+        ImageSample(path=img_one, caption="cat", mask_path=mask_two),
+        ImageSample(path=img_one, caption="cat", mask_path=None),
+    ]
+    ds = ImageDataset(
+        samples,
+        [ImageSize(height=16, width=16)],
+        deduplicate=True,
+    )
+    assert len(ds) == 4
+    assert [s.caption for s in ds.samples] == ["cat", "dog", "cat", "cat"]
+
+
+def test_live_source_mutation_raises_even_with_cache(tmp_path: Path) -> None:
+    img_path = tmp_path / "live.png"
+    cache_dir = tmp_path / "cache"
+    _save_solid_png(img_path, 16, 16, (10, 20, 30))
+
+    ds = ImageDataset(
+        [ImageSample(path=img_path, caption="live")],
+        [ImageSize(height=16, width=16)],
+        cache_dir=cache_dir,
+    )
+    _ = ds[0]
+
+    # Overwrite with different file size so fingerprint changes reliably.
+    _save_solid_png(img_path, 24, 24, (40, 50, 60))
+    with pytest.raises(SourceFileChangedError):
+        _ = ds[0]
+
+
+def test_bucket_sampler_dataloader_collation_and_reproducibility(
+    tmp_path: Path,
+) -> None:
+    samples: list[ImageSample] = []
+    for idx in range(3):
+        p = tmp_path / f"land_{idx}.png"
+        _save_solid_png(p, 20, 40, (idx * 50, 10, 20))
+        mask_p = tmp_path / f"land_mask_{idx}.png" if idx == 0 else None
+        if mask_p is not None:
+            Image.fromarray(
+                np.full((20, 40), 255, dtype=np.uint8),
+                mode="L",
+            ).save(mask_p)
+        samples.append(
+            ImageSample(path=p, caption=f"land-{idx}", mask_path=mask_p)
+        )
+
+    for idx in range(2):
+        p = tmp_path / f"port_{idx}.png"
+        _save_solid_png(p, 40, 20, (10, idx * 80, 20))
+        samples.append(ImageSample(path=p, caption=f"port-{idx}"))
+
+    buckets = [
+        ImageSize(height=16, width=24),
+        ImageSize(height=24, width=16),
+    ]
+    ds = ImageDataset(
+        samples,
+        buckets,
+        seed=7,
+        random_crop=True,
+        flip_probability=0.5,
+    )
+
+    assert torch.equal(ds[0]["image"], ds[(0, 0)]["image"])
+    assert torch.equal(ds[0]["mask"], ds[(0, 0)]["mask"])
+
+    sampler_full = BucketBatchSampler(
+        ds,
+        batch_size=2,
+        shuffle=True,
+        drop_last=False,
+        seed=13,
+    )
+    assert len(sampler_full) == 3
+
+    sampler_drop = BucketBatchSampler(
+        ds,
+        batch_size=2,
+        shuffle=True,
+        drop_last=True,
+        seed=13,
+    )
+    assert len(sampler_drop) == 2
+
+    loader = DataLoader(ds, batch_sampler=sampler_full, num_workers=0)
+    batches_e0_first = list(loader)
+
+    # Mutate global RNGs; deterministic local RNG must be unaffected.
+    random.seed(99999)
+    np.random.seed(99999)
+    torch.manual_seed(99999)
+    batches_e0_second = list(loader)
+
+    assert len(batches_e0_first) == len(batches_e0_second) == 3
+    for first_batch, second_batch in zip(
+        batches_e0_first,
+        batches_e0_second,
+        strict=True,
+    ):
+        assert torch.equal(first_batch["image"], second_batch["image"])
+        assert torch.equal(first_batch["mask"], second_batch["mask"])
+        assert first_batch["caption"] == second_batch["caption"]
+        assert torch.equal(first_batch["has_mask"], second_batch["has_mask"])
+        assert first_batch["image"].dtype == torch.float32
+        assert first_batch["mask"].dtype == torch.bool
+        assert first_batch["image"].shape[-2:] in {(16, 24), (24, 16)}
+        assert (
+            first_batch["mask"].shape[-2:] == first_batch["image"].shape[-2:]
+        )
+
+    sampler_full.set_epoch(1)
+    assert sampler_full.epoch == 1
+    epoch1_keys = list(sampler_full)
+    assert all(pair[0] == 1 for batch in epoch1_keys for pair in batch)

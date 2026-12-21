@@ -10,6 +10,7 @@ import torch
 from matplotlib import colormaps
 
 from pixelcache import HashableImage, ImageSize, Points
+from pixelcache.tools.image import resize_image
 from pixelcache.tools.mask import mask_iou, remove_disconnected_regions
 
 if TYPE_CHECKING:
@@ -188,3 +189,58 @@ def test_tensor_arithmetic_leaves_inputs_unchanged() -> None:
     assert torch.equal((right / 2).tensor(), data)
     assert torch.equal(left.tensor(), data)
     assert torch.equal(right.tensor(), data * 2)
+
+
+def test_resize_image_helper_default_and_boolean_mask() -> None:
+    image = torch.linspace(0.0, 1.0, steps=2 * 3 * 16 * 24).reshape(
+        2, 3, 16, 24
+    )
+    resized = resize_image(
+        image,
+        ImageSize(height=8, width=12),
+        mode="bilinear",
+    )
+    assert resized.shape == (2, 3, 8, 12)
+    assert resized.dtype == torch.float32
+
+    by_min = resize_image(image, 32, mode="bilinear", modulo=8)
+    assert by_min.shape == (2, 3, 32, 48)
+
+    mask = torch.zeros((2, 1, 16, 24), dtype=torch.bool)
+    mask[:, :, :8, :12] = True
+    resized_mask = resize_image(
+        mask,
+        ImageSize(height=8, width=12),
+        mode="nearest-exact",
+    )
+    assert resized_mask.dtype == torch.bool
+    assert resized_mask.shape == (2, 1, 8, 12)
+    assert bool(resized_mask[:, :, :4, :6].all())
+    assert not bool(resized_mask[:, :, 4:, 6:].any())
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [torch.float32, torch.float16, torch.bfloat16],
+)
+def test_resize_image_antialias_preserves_dtype_and_gradients(
+    dtype: torch.dtype,
+) -> None:
+    tensor = torch.linspace(
+        0.1, 0.9, steps=2 * 3 * 16 * 16, dtype=dtype
+    ).reshape(2, 3, 16, 16)
+    tensor.requires_grad_()
+    resized = resize_image(
+        tensor,
+        ImageSize(height=8, width=8),
+        mode="bilinear",
+        antialias=True,
+    )
+    assert resized.dtype == dtype
+    assert resized.device == tensor.device
+    assert resized.shape == (2, 3, 8, 8)
+    resized.float().sum().backward()
+    assert tensor.grad is not None
+    assert tensor.grad.dtype == dtype
+    assert bool(torch.isfinite(tensor.grad).all())
+    assert float(tensor.grad.float().abs().sum()) > 0.0
