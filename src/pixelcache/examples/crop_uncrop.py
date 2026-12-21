@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from klogr import get_logger
 
 from pixelcache import (
@@ -8,6 +6,7 @@ from pixelcache import (
     HashableList,
     ImageSize,
 )
+from pixelcache.examples import DEMO_IMAGE
 
 logger = get_logger()
 
@@ -15,8 +14,7 @@ logger = get_logger()
 def main() -> None:
     """Main function to demonstrate blending of two images."""
     image0 = "https://images.pexels.com/photos/18624700/pexels-photo-18624700/free-photo-of-a-vintage-typewriter.jpeg"
-    image1 = Path("pixelcache") / "assets" / "pixel_cache.png"
-    images_hash = [HashableImage(image) for image in [image0, image1]]
+    images_hash = [HashableImage(image0), HashableImage(DEMO_IMAGE)]
     for image in images_hash:
         logger.info(f"Image: {image} - Hash: {hash(image)}")
     logger.info(f"Hash for list of images: {hash(HashableList(images_hash))}")
@@ -46,7 +44,7 @@ def main() -> None:
             "uncropped_image": HashableList([uncropped]),
         }
     )
-    output = image1.parent / (str(image1.stem) + "_demo_cropUncrop.jpg")
+    output = "pixel_cache_demo_cropUncrop.jpg"
     HashableImage.make_image_grid(
         output_debug, orientation="horizontal", with_text=True
     ).save(output)
