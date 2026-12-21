@@ -17,12 +17,14 @@ from klogr.path import path_exists, path_mkdir, path_open
 from numpy.lib.npyio import NpzFile
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from torch.utils.data import Dataset
+from typing_extensions import NotRequired
 
 from pixelcache.ml.cache import CacheCorruptionError, save_archive
 from pixelcache.ml.decode import (
     VideoMetadata,
     decode_clip,
     probe_video_metadata,
+    validate_decoder_threads,
 )
 from pixelcache.ml.diffusion import frame_offsets
 from pixelcache.ml.geometry import (
@@ -61,8 +63,8 @@ class VideoSample(BaseModel):
 class VideoItem(TypedDict):
     """Dictionary returned by `VideoDataset.__getitem__`."""
 
-    video: Float[torch.Tensor, "t 3 h w"]
-    mask: Bool[torch.Tensor, "t 1 h w"]
+    video: Float[torch.Tensor, "t 3 h w"] | UInt8[torch.Tensor, "t 3 h w"]
+    mask: NotRequired[Bool[torch.Tensor, "t 1 h w"]]
     caption: str
     has_mask: bool
     frame_indices: Int64[torch.Tensor, "#frames"]
@@ -139,7 +141,7 @@ def _extract_video_archive(
 
     with loaded as archive:
         required = ("video", "has_mask", "frame_indices")
-        if any(name not in archive for name in required):
+        if any(name not in archive.files for name in required):
             msg = f"Video cache archive missing required arrays: {target_path}"
             raise CacheCorruptionError(msg)
 
@@ -175,7 +177,7 @@ def _extract_video_archive(
 
         mask_out: Bool[np.ndarray, "t h w"] | None = None
         if expected_has_mask:
-            if "mask" not in archive:
+            if "mask" not in archive.files:
                 msg = f"Video cache missing mask array: {target_path}"
                 raise CacheCorruptionError(msg)
             mask_arr = archive["mask"]
@@ -190,7 +192,7 @@ def _extract_video_archive(
                 )
                 raise CacheCorruptionError(msg)
             mask_out = np.ascontiguousarray(mask_arr, dtype=np.bool_)
-        elif "mask" in archive:
+        elif "mask" in archive.files:
             msg = f"Unexpected mask array in video cache: {target_path}"
             raise CacheCorruptionError(msg)
 
@@ -262,6 +264,29 @@ class _VideoClipCache:
         )
 
 
+def _validate_output_dtype(output_dtype: torch.dtype) -> None:
+    if output_dtype not in (torch.float32, torch.uint8):
+        msg = "output_dtype must be torch.float32 or torch.uint8"
+        raise ValueError(msg)
+
+
+@jaxtyped(typechecker=beartype)
+def _video_tensor(
+    frames: UInt8[np.ndarray, "t h w 3"], output_dtype: torch.dtype
+) -> Float[torch.Tensor, "t 3 h w"] | UInt8[torch.Tensor, "t 3 h w"]:
+    """Keep byte clips as views until collation and convert floats directly."""
+    if any(stride < 0 for stride in frames.strides):
+        frames = frames.copy()
+    elif output_dtype == torch.uint8 and not frames.flags.c_contiguous:
+        frames = np.ascontiguousarray(frames)
+    pixels = torch.from_numpy(frames).permute(0, 3, 1, 2)
+    if output_dtype == torch.uint8:
+        return pixels
+    return pixels.to(
+        dtype=torch.float32, memory_format=torch.contiguous_format
+    ).div_(255.0)
+
+
 @jaxtyped(typechecker=beartype)
 def read_clip(
     path: str | Path,
@@ -269,8 +294,11 @@ def read_clip(
     start_frame: int = 0,
     clip_length: int,
     frame_stride: int = 1,
-) -> Float[torch.Tensor, "t 3 h w"]:
-    """Decode a fixed-length RGB clip to a CPU `float32` TCHW tensor."""
+    output_dtype: torch.dtype = torch.float32,
+    decoder_threads: int = 1,
+) -> Float[torch.Tensor, "t 3 h w"] | UInt8[torch.Tensor, "t 3 h w"]:
+    """Decode CPU TCHW RGB as float32 in [0, 1] or uint8 in [0, 255]."""
+    _validate_output_dtype(output_dtype)
     if type(start_frame) is not int or start_frame < 0:
         msg = "start_frame must be a non-negative integer"
         raise ValueError(msg)
@@ -278,14 +306,11 @@ def read_clip(
         clip_length, source_fps=1.0, frame_stride=frame_stride
     )
     frames, _ = decode_clip(
-        Path(path), tuple(start_frame + i for i in offsets)
+        Path(path),
+        tuple(start_frame + i for i in offsets),
+        decoder_threads=decoder_threads,
     )
-    return (
-        torch.from_numpy(frames)
-        .permute(0, 3, 1, 2)
-        .to(dtype=torch.float32, memory_format=torch.contiguous_format)
-        .div_(255.0)
-    )
+    return _video_tensor(frames, output_dtype)
 
 
 @jaxtyped(typechecker=beartype)
@@ -374,8 +399,27 @@ class VideoDataset(Dataset[VideoItem]):
         seed: int = 0,
         random_crop: bool = False,
         flip_probability: float = 0.0,
+        output_dtype: torch.dtype = torch.float32,
+        include_mask: bool = True,
+        decoder_threads: int = 1,
     ) -> None:
-        """Index video samples, validate metadata, and assign buckets."""
+        """Index samples and assign buckets.
+
+        Set output_dtype to torch.uint8 to delay scaling until VAE preparation.
+        Set include_mask=False for unmasked samples to omit the mask key.
+        decoder_threads limits FFmpeg threads per stream in each worker.
+        """
+        _validate_output_dtype(output_dtype)
+        validate_decoder_threads(decoder_threads)
+        if not isinstance(include_mask, bool):
+            msg = "include_mask must be a boolean"
+            raise TypeError(msg)
+        if not include_mask and any(s.mask_path is not None for s in samples):
+            msg = "include_mask=False cannot be used with mask_path"
+            raise ValueError(msg)
+        self._output_dtype = output_dtype
+        self._include_mask = include_mask
+        self._decoder_threads = decoder_threads
         lengths = (
             (clip_length,)
             if isinstance(clip_length, int)
@@ -608,6 +652,7 @@ class VideoDataset(Dataset[VideoItem]):
             mask_path=record.mask_path,
             source_size=record.source_size,
             cover=record.cover_size,
+            decoder_threads=self._decoder_threads,
         )
         if self._cache is not None and cache_key is not None:
             self._cache.save(cache_key, cover_frames, cover_mask)
@@ -667,29 +712,21 @@ class VideoDataset(Dataset[VideoItem]):
             if cropped_mask is not None:
                 cropped_mask = cropped_mask[:, :, ::-1]
 
-        video_tensor = (
-            torch.from_numpy(np.ascontiguousarray(cropped_frames))
-            .permute(0, 3, 1, 2)
-            .to(dtype=torch.float32, memory_format=torch.contiguous_format)
-            .div_(255.0)
-        )
-        has_mask = cropped_mask is not None
-        if cropped_mask is not None:
-            mask_tensor = torch.from_numpy(
-                np.array(cropped_mask, dtype=np.bool_, copy=True)
-            ).unsqueeze(1)
-        else:
-            mask_tensor = torch.ones(
-                (len(frame_indices), 1, target_h, target_w),
-                dtype=torch.bool,
-            )
-
-        return VideoItem(
-            video=video_tensor,
-            mask=mask_tensor,
+        item = VideoItem(
+            video=_video_tensor(cropped_frames, self._output_dtype),
             caption=record.caption,
-            has_mask=has_mask,
+            has_mask=cropped_mask is not None,
             frame_indices=torch.tensor(frame_indices, dtype=torch.int64),
             source_fps=record.source_fps,
             fps=record.fps,
         )
+        if cropped_mask is not None:
+            item["mask"] = torch.from_numpy(
+                np.array(cropped_mask, dtype=np.bool_, copy=True)
+            ).unsqueeze(1)
+        elif self._include_mask:
+            item["mask"] = torch.ones(
+                (len(frame_indices), 1, target_h, target_w),
+                dtype=torch.bool,
+            )
+        return item

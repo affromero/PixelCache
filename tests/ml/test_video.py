@@ -421,7 +421,111 @@ def test_time_buckets_sample_real_frames_and_stack_for_vae(
     )
 
 
-def test_dataset_dataloader_workers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("flip", [0.0, 1.0])
+def test_byte_batches_reuse_cache_and_reduce_storage(
+    tmp_path: Path, flip: float
+) -> None:
+    frames, masks = _make_half_split_frames(10)
+    path = _write_mjpg_video(tmp_path / "sample.avi", frames)
+    samples = [VideoSample(path=path, start_frame=i) for i in (0, 1)]
+    sizes = [ImageSize(height=24, width=24)]
+    cache = tmp_path / "cache"
+    legacy = VideoDataset(
+        samples,
+        sizes,
+        clip_length=5,
+        cache_dir=cache,
+        random_crop=True,
+        flip_probability=flip,
+    )
+    compact = VideoDataset(
+        samples,
+        sizes,
+        clip_length=5,
+        cache_dir=cache,
+        random_crop=True,
+        flip_probability=flip,
+        output_dtype=torch.uint8,
+        include_mask=False,
+    )
+    expected = next(iter(DataLoader(legacy, batch_size=2)))
+    batch = next(iter(DataLoader(compact, batch_size=2)))
+    assert len(list(cache.glob("*.npz"))) == 2
+    assert "mask" not in batch
+    assert not batch["has_mask"].any()
+    assert batch["video"].dtype == torch.uint8
+    assert batch["video"].untyped_storage().nbytes() == 2 * 5 * 3 * 24 * 24
+    assert torch.equal(batch["frame_indices"], expected["frame_indices"])
+    torch.testing.assert_close(batch["video"].float() / 255, expected["video"])
+    output = prepare_vae_batch(
+        batch["video"],
+        temporal_factor=4,
+        spatial_factor=8,
+        dtype=torch.float16,
+    )
+    reference = prepare_vae_batch(
+        expected["video"], temporal_factor=4, spatial_factor=8
+    )
+    torch.testing.assert_close(output, reference.half())
+    assert output.untyped_storage().nbytes() == 2 * batch["video"].nbytes
+
+    mask = _write_mjpg_video(tmp_path / "labels.avi", masks)
+    labeled = [VideoSample(path=path, mask_path=mask)]
+    with pytest.raises(ValueError, match="include_mask"):
+        VideoDataset(labeled, sizes, clip_length=5, include_mask=False)
+    item = VideoDataset(
+        labeled,
+        sizes,
+        clip_length=5,
+        output_dtype=torch.uint8,
+        flip_probability=flip,
+    )[0]
+    assert item["has_mask"]
+    assert torch.equal(item["video"][:, :1] > 128, item["mask"])
+
+
+def test_decoder_threads_preserve_selected_frames_and_masks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frames, masks = _make_half_split_frames(10)
+    path = _write_mjpg_video(tmp_path / "sample.avi", frames)
+    mask = _write_mjpg_video(tmp_path / "labels.avi", masks)
+    expected = read_clip(path, start_frame=1, clip_length=4, frame_stride=2)
+    samples = [VideoSample(path=path, mask_path=mask, start_frame=1)]
+    sizes = [ImageSize(height=32, width=48)]
+    if hasattr(cv2, "CAP_PROP_N_THREADS"):
+        actual = read_clip(
+            path,
+            start_frame=1,
+            clip_length=4,
+            frame_stride=2,
+            output_dtype=torch.uint8,
+            decoder_threads=2,
+        )
+        torch.testing.assert_close(actual.float() / 255, expected)
+        item = VideoDataset(
+            samples,
+            sizes,
+            clip_length=4,
+            frame_stride=2,
+            decoder_threads=2,
+        )[0]
+        torch.testing.assert_close(item["video"], expected)
+        assert torch.equal(item["video"][:, :1] > 0.5, item["mask"])
+    for threads in (0, -1, True):
+        with pytest.raises(ValueError, match="decoder_threads"):
+            VideoDataset(
+                samples, sizes, clip_length=4, decoder_threads=threads
+            )
+    with pytest.raises(ValueError, match="output_dtype"):
+        read_clip(path, clip_length=4, output_dtype=torch.float16)
+    monkeypatch.delattr(cv2, "CAP_PROP_N_THREADS", raising=False)
+    with pytest.raises(RuntimeError, match="CAP_PROP_N_THREADS"):
+        read_clip(path, clip_length=4, decoder_threads=2)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_dataset_dataloader_workers(tmp_path: Path, *, compact: bool) -> None:
     vid_a = _write_mjpg_video(
         tmp_path / "w_a.avi",
         _make_indexed_rgb_frames(6, height=24, width=32),
@@ -438,6 +542,8 @@ def test_dataset_dataloader_workers(tmp_path: Path) -> None:
         [ImageSize(height=24, width=32)],
         clip_length=3,
         cache_dir=tmp_path / "worker_cache",
+        output_dtype=torch.uint8 if compact else torch.float32,
+        include_mask=not compact,
     )
     sampler = BucketBatchSampler(ds, batch_size=2, shuffle=False)
     loader = DataLoader(
@@ -450,7 +556,11 @@ def test_dataset_dataloader_workers(tmp_path: Path) -> None:
     assert len(batches) == 1
     batch = batches[0]
     assert batch["video"].shape == (2, 3, 3, 24, 32)
-    assert batch["mask"].shape == (2, 3, 1, 24, 32)
+    if compact:
+        assert "mask" not in batch
+        assert batch["video"].dtype == torch.uint8
+    else:
+        assert batch["mask"].shape == (2, 3, 1, 24, 32)
     assert batch["frame_indices"].shape == (2, 3)
     assert list(batch["caption"]) == ["a", "b"]
 
@@ -475,7 +585,7 @@ def test_resize_crop_video_batch_and_gradients() -> None:
     assert bool(cropped_masks[:, :, :, :, :8].all())
     assert not bool(cropped_masks[:, :, :, :, 8:].any())
 
-    cropped.sum().backward()
+    torch.autograd.backward(cropped.sum())
     assert videos.grad is not None
 
     bad_masks = torch.ones(2, 2, 1, 32, 48, dtype=torch.bool)

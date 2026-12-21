@@ -27,7 +27,21 @@ class VideoMetadata(BaseModel):
     fps: float
 
 
-def _open_video_capture(path: Path) -> cv2.VideoCapture:
+def validate_decoder_threads(decoder_threads: int) -> None:
+    """Reject invalid thread limits before indexing or reading cached clips."""
+    if type(decoder_threads) is not int or decoder_threads < 1:
+        msg = "decoder_threads must be a positive integer"
+        raise ValueError(msg)
+    if decoder_threads != 1 and not isinstance(
+        getattr(cv2, "CAP_PROP_N_THREADS", None), int
+    ):
+        msg = "This OpenCV build lacks CAP_PROP_N_THREADS"
+        raise RuntimeError(msg)
+
+
+def _open_video_capture(
+    path: Path, decoder_threads: int = 1
+) -> cv2.VideoCapture:
     """Open a local video using FFmpeg with bounded decoder threads."""
     path_str = str(path)
     if not path_exists(path_str):
@@ -38,7 +52,7 @@ def _open_video_capture(path: Path) -> cv2.VideoCapture:
         cap = cv2.VideoCapture(
             path_str,
             cv2.CAP_FFMPEG,
-            [n_threads_prop, 1],
+            [n_threads_prop, decoder_threads],
         )
     else:
         cap = cv2.VideoCapture(path_str, cv2.CAP_FFMPEG)
@@ -133,10 +147,10 @@ def _check_span_in_bounds(
 
 @jaxtyped(typechecker=beartype)
 def _frames(
-    path: Path, indices: tuple[int, ...]
+    path: Path, indices: tuple[int, ...], decoder_threads: int
 ) -> Generator[UInt8[np.ndarray, "h w 3"], None, None]:
     """Seek once and only retrieve requested frames, including uneven strides."""
-    cap = _open_video_capture(path)
+    cap = _open_video_capture(path, decoder_threads)
     try:
         _check_span_in_bounds(
             cap, indices[0], indices[-1] - indices[0] + 1, path
@@ -174,19 +188,25 @@ def decode_clip(
     source_size: ImageSize | None = None,
     cover: ImageSize | None = None,
     chunk_bytes: int = 32 * 1024 * 1024,
+    decoder_threads: int = 1,
 ) -> tuple[UInt8[np.ndarray, "t h w 3"], Bool[np.ndarray, "t h w"] | None]:
     """Seek once per stream and resize bounded chunks into the output clip.
 
     Keep at least one frame. When the source already fits, decode directly
     into the final buffer. Large downscales never retain a full source clip.
     """
+    validate_decoder_threads(decoder_threads)
     if not indices:
         msg = "A clip must contain at least one frame"
         raise ValueError(msg)
     with ExitStack() as stack:
-        frames = stack.enter_context(closing(_frames(path, indices)))
+        frames = stack.enter_context(
+            closing(_frames(path, indices, decoder_threads))
+        )
         masks = (
-            stack.enter_context(closing(_frames(mask_path, indices)))
+            stack.enter_context(
+                closing(_frames(mask_path, indices, decoder_threads))
+            )
             if mask_path is not None
             else None
         )

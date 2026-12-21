@@ -222,6 +222,42 @@ The loader returns float32 RGB in `[0, 1]` with axes `(batch, time, channels, he
 - For manual distributed training, give the sampler the same seed and epoch on all ranks, with distinct `rank` values and a shared `world_size`. It repeats whole batches to equalize step counts. With `drop_last=True` it drops partial batches and any leftover steps. Skip manual sharding when the trainer already shards your loader.
 - For inference, `read_clip(path, clip_length=9, frame_stride=2)` returns one TCHW clip. `resize_crop_video_batch` accepts floating BTCHW tensors and optional masks on the same device.
 
+#### Reduce video memory and transfer time
+
+Keep RGB pixels as `uint8` through loading and transfer. Each channel takes one byte instead of four. Move the batch to the VAE device before calling `prepare_vae_batch` so the floating-point copy is allocated there. For datasets without mask videos, `include_mask=False` skips the all-true mask and omits the `mask` key. The loader rejects this setting if any sample has a `mask_path`.
+
+```python
+import torch
+from torch.utils.data import DataLoader
+from pixelcache import ImageSize, VideoDataset, VideoSample, prepare_vae_batch
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+clips = VideoDataset(
+    [VideoSample(path="clip.mp4")],
+    [ImageSize(height=384, width=640)],
+    clip_length=49,
+    target_fps=16.0,
+    output_dtype=torch.uint8,
+    include_mask=False,
+    decoder_threads=4,
+)
+loader = DataLoader(clips, batch_size=1, pin_memory=device.type == "cuda")
+for batch in loader:
+    pixels = batch["video"].to(device, non_blocking=True)
+    inputs = prepare_vae_batch(pixels, temporal_factor=4, spatial_factor=16)
+```
+
+`prepare_vae_batch` maps bytes in `[0, 255]` to float32 in `[-1, 1]` and preserves the precision of floating inputs by default. Pass `dtype=torch.bfloat16` or `dtype=torch.float16` when the VAE supports it. For one 81-frame 1280×720 clip, RGB, mask and VAE tensors together take 1,780 MiB with the defaults, 1,068 MiB with unmasked byte input and float32 output, or 641 MiB with float16 output. These figures exclude decoder buffers, other queued batches and model memory.
+
+Both `read_clip` and `VideoDataset` accept `output_dtype` and `decoder_threads`. Start with one decoder thread per stream when using multiple workers. Try two or four with a single worker. More threads use extra decoder buffers. Nondefault counts require OpenCV's FFmpeg thread control. With multiple workers, try `prefetch_factor=1` to limit queued batches.
+
+Compare the same clip on Linux or macOS. Each run reports median CPU batch times after warmup and peak process memory. Add `--cache-dir .training-cache` to measure repeated cache hits or `--half` for float16 VAE inputs.
+
+```bash
+uv run python -m pixelcache.examples.benchmark_video --path clip.mp4
+uv run python -m pixelcache.examples.benchmark_video --path clip.mp4 --compact --decoder-threads 4
+```
+
 ## Basic Usage
 
 `HashableImage` accepts any of these input types:

@@ -5,7 +5,7 @@ from fractions import Fraction
 
 import torch
 from beartype import beartype
-from jaxtyping import Float, jaxtyped
+from jaxtyping import Float, UInt8, jaxtyped
 
 
 def _validate_positive_int(value: int, name: str) -> int:
@@ -31,24 +31,28 @@ def _validate_positive_fps(value: float, name: str) -> Fraction:
 
 @jaxtyped(typechecker=beartype)
 def prepare_vae_batch(
-    videos: Float[torch.Tensor, "b t 3 h w"],
+    videos: Float[torch.Tensor, "b t 3 h w"]
+    | UInt8[torch.Tensor, "b t 3 h w"],
     *,
     temporal_factor: int,
     spatial_factor: int,
+    dtype: torch.dtype | None = None,
 ) -> Float[torch.Tensor, "b 3 t h w"]:
-    """Convert BTCHW float RGB [0, 1] clips to contiguous BCTHW [-1, 1].
+    """Convert BTCHW RGB clips to contiguous BCTHW floats in [-1, 1].
 
-    Expects floating-point RGB values in `[0, 1]`; values are not range-checked
-    to avoid device synchronization. Supports single images as `T = 1` and
-    preserves device, dtype, and autograd without mutating `videos`.
+    Values are not range-checked to avoid device synchronization. Supports
+    single images as `T = 1` and preserves device and autograd without
+    mutating `videos`.
 
     Args:
-        videos: Input floating RGB tensor of shape `(B, T, 3, H, W)` in
-            `[0, 1]`.
+        videos: RGB tensor of shape `(B, T, 3, H, W)` with floats in
+            `[0, 1]` or uint8 RGB in `[0, 255]`.
         temporal_factor: Positive causal temporal downsampling factor requiring
             `(T - 1) % temporal_factor == 0`.
         spatial_factor: Positive spatial downsampling factor requiring `H` and
             `W` to be multiples of `spatial_factor`.
+        dtype: Output precision. Defaults to the input floating dtype or
+            float32 for uint8 input.
 
     Returns:
         Contiguous tensor of shape `(B, 3, T, H, W)` scaled to `[-1, 1]`.
@@ -76,9 +80,22 @@ def prepare_vae_batch(
             f"of spatial_factor={spatial_factor}"
         )
         raise ValueError(msg)
-    output = videos.transpose(1, 2).clone(
-        memory_format=torch.contiguous_format
+    if dtype is not None and dtype not in (
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+        torch.float64,
+    ):
+        msg = "dtype must be float16, bfloat16, float32 or float64"
+        raise ValueError(msg)
+    is_byte = videos.dtype == torch.uint8
+    output = videos.transpose(1, 2).to(
+        dtype=dtype or (torch.float32 if is_byte else videos.dtype),
+        copy=True,
+        memory_format=torch.contiguous_format,
     )
+    if is_byte:
+        return output.sub_(127.5).div_(127.5)
     return output.mul_(2.0).sub_(1.0)
 
 
