@@ -1,6 +1,6 @@
-# CLAUDE.md
+# PixelCache agent instructions
 
-This file provides guidance to Claude Code (claude.ai/code) when working with pixelcache.
+These instructions apply to the entire repository.
 
 ## What this is
 
