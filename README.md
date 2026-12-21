@@ -106,6 +106,122 @@ uv add git+https://github.com/affromero/pixelcache.git
 
 Requires Python ≥ 3.10. Runtime deps: numpy, torch, torchvision, pillow, opencv-python, pydantic, jaxtyping, beartype, xxhash, matplotlib, klogr, einops, pillow-heif, rich, tyro.
 
+## Training and inference
+
+For image classification, segmentation or LoRA training, group samples by aspect ratio so each batch stacks without padding. PixelCache reads local files, converts images to RGB, and applies the same crop and flip to each image and its mask. The loader returns CPU tensors. Move each batch to the training device in the main process.
+
+```python
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader
+
+from pixelcache import (
+    BucketBatchSampler,
+    ImageDataset,
+    ImageSample,
+    ImageSize,
+    normalize_batch,
+)
+
+
+def main() -> None:
+    samples = [
+        ImageSample(
+            path=Path("landscape.png"),
+            mask_path=Path("mask.png"),
+            caption="Sun over the mountains",
+        ),
+        ImageSample(path=Path("portrait.png"), caption="A pine tree"),
+    ]
+    dataset = ImageDataset(
+        samples,
+        [ImageSize(height=512, width=768), ImageSize(height=768, width=512)],
+        cache_dir=Path(".training-cache"),
+        deduplicate=True,
+        seed=27,
+        random_crop=True,
+        flip_probability=0.5,
+    )
+    sampler = BucketBatchSampler(dataset, batch_size=4, seed=27)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    batches = DataLoader(
+        dataset,
+        batch_sampler=sampler,
+        num_workers=2,
+        persistent_workers=True,
+        pin_memory=device.type == "cuda",
+    )
+    for epoch in range(2):
+        sampler.set_epoch(epoch)
+        for batch in batches:
+            images = batch["image"].to(device, non_blocking=True)
+            inputs = normalize_batch(images, [0.5] * 3, [0.5] * 3)
+            print(inputs.shape, batch["caption"])
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Each batch contains `image` (float32 BCHW in \[0, 1\]), `caption`, `mask` (boolean B1HW) and `has_mask`. An image without a mask gets an all-true mask. Call `set_epoch` before iterating to change the shuffle and augmentation reproducibly, including with persistent workers.
+
+Caching is opt-in. A cache entry holds resized pixels and the mask before random crops and flips. Rebuild the dataset after changing source files. Deduplication keeps the first occurrence of each distinct combination of image bytes, mask bytes and caption.
+
+For inference on an existing batch, `resize_batch` stretches to the requested dimensions. `resize_crop_batch` preserves aspect ratio and center-crops. Both return a pair of images and optional masks. Floating-point images stay on the input device and keep their dtype and gradient history.
+
+```python
+import torch
+from pixelcache import ImageSize, resize_crop_batch
+
+images = torch.rand(4, 3, 320, 480)
+masks = images[:, :1] > 0.5
+target = ImageSize(height=256, width=256)
+cropped, aligned = resize_crop_batch(images, target, masks)
+```
+
+### Video diffusion and LoRA
+
+`VideoDataset` selects the longest requested clip that fits after frame sampling. `BucketBatchSampler` groups clips by both length and resolution so PyTorch can stack them without padding. Each clip gets one crop and flip shared by every frame and its mask.
+
+```python
+from pathlib import Path
+
+from torch.utils.data import DataLoader
+
+from pixelcache import (
+    BucketBatchSampler,
+    ImageSize,
+    VideoDataset,
+    VideoSample,
+    prepare_vae_batch,
+)
+
+clips = VideoDataset(
+    [VideoSample(path=Path("clip.mp4"), caption="Clouds crossing a ridge")],
+    [ImageSize(height=384, width=640), ImageSize(height=640, width=384)],
+    clip_length=(49, 25, 9),
+    target_fps=16.0,
+    cache_dir=Path(".training-cache"),
+)
+sampler = BucketBatchSampler(clips, batch_size=2, seed=27)
+loader = DataLoader(clips, batch_sampler=sampler)
+for epoch in range(2):
+    sampler.set_epoch(epoch)
+    for batch in loader:
+        inputs = prepare_vae_batch(
+            batch["video"], temporal_factor=4, spatial_factor=16
+        )
+        print(inputs.shape, batch["frame_indices"], batch["caption"])
+```
+
+The loader returns float32 RGB in `[0, 1]` with axes `(batch, time, channels, height, width)`. `prepare_vae_batch` scales to `[-1, 1]`, moves channels before time and checks that the frame count minus one and the spatial dimensions divide by the requested factors. Match these to your checkpoint. The [CogVideoX LoRA example](https://github.com/huggingface/diffusers/blob/main/examples/cogvideo/train_cogvideox_lora.py) uses frame counts of the form `4n + 1`. The [LTX-2 trainer](https://github.com/Lightricks/LTX-2/blob/main/packages/ltx-trainer/docs/dataset-preparation.md) uses `8n + 1` and spatial multiples of 32. PixelCache caches resized pixels. Keep VAE latents and text embeddings in the trainer, where their model and precision are known.
+
+- Use local constant-frame-rate video supported by OpenCV's FFmpeg backend. `target_fps` selects the nearest source frame without upsampling. Use `frame_stride` instead for integer steps. Inspect `source_fps`, `fps` and `frame_indices` to trace each clip. Audio and variable-rate timestamps are outside this loader.
+- Set `VideoSample(path=Path("clip.mp4"), start_frame=24)` for a fixed window. Otherwise clips are centered. Use `random_start=True` without a disk cache to sample new windows across epochs. Optional mask videos must match size, frame count and frame rate. The boolean mask has shape `(B, T, 1, H, W)`.
+- For manual distributed training, give the sampler the same seed and epoch on all ranks, with distinct `rank` values and a shared `world_size`. It repeats whole batches to equalize step counts. With `drop_last=True` it drops partial batches and any leftover steps. Skip manual sharding when the trainer already shards your loader.
+- For inference, `read_clip(path, clip_length=9, frame_stride=2)` returns one TCHW clip. `resize_crop_video_batch` accepts floating BTCHW tensors and optional masks on the same device.
+
 ## Basic Usage
 
 `HashableImage` accepts any of these input types:
