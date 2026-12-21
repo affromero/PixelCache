@@ -2,7 +2,7 @@ from dataclasses import field
 from itertools import product
 from pathlib import Path
 from typing import Literal, overload
-from urllib.request import urlopen
+from urllib.request import BaseHandler, Request, build_opener
 
 import cv2
 import einops
@@ -27,6 +27,18 @@ from torchvision.utils import make_grid
 register_heif_opener()
 
 
+class _HttpOnly(BaseHandler):
+    """Check the initial request and every redirect before opening it."""
+
+    def default_open(self, req: Request) -> None:
+        """Let the transport handlers open only HTTP and HTTPS requests."""
+        if req.type not in {"http", "https"}:
+            msg = f"Unsupported image URL scheme: {req.type}"
+            raise ValueError(msg)
+
+
+_HTTP = build_opener(_HttpOnly)
+
 _EXIF_ORIENTATION_TAG = 274
 
 
@@ -49,24 +61,9 @@ def read_image(
 ) -> Float[torch.Tensor, "1 c h w"]:
     """Read an image into a `1 c h w` float tensor with a single decode pass.
 
-    Decode strategy:
-    - **Local JPEG/PNG without EXIF rotation:** torchvision fast path
-      (`decode_jpeg` / `decode_png`). One file read, one decode.
-    - **Local file with EXIF orientation tag != 1:** PIL with
-      `exif_transpose` on the open handle. One decode.
-    - **HEIC:** PIL (via `pillow_heif`). One decode.
-    - **HTTP / HTTPS URL:** stream via `urllib.request`, decode via
-      PIL. One decode.
-
-    Args:
-        fname: Local path or HTTP URL.
-
-    Returns:
-        Float tensor in `[0, 1]` with shape `1 c h w`.
-
-    Raises:
-        RuntimeError: If the source is neither a local file nor an HTTP URL.
-
+    Decode JPEG and PNG files with torchvision. Pillow handles EXIF rotation,
+    HEIC, other local formats and HTTP or HTTPS responses. The output has
+    shape `1 c h w` and values in `[0, 1]`.
     """
     fname_str = str(fname)
     lower = fname_str.lower()
@@ -75,7 +72,10 @@ def read_image(
     is_heic = lower.endswith(".heic")
 
     if is_http:
-        with urlopen(fname_str, timeout=10) as resp, Image.open(resp) as img:
+        with (
+            _HTTP.open(fname_str, timeout=10) as resp,
+            Image.open(resp) as img,
+        ):
             return _pil_to_tensor(img)
     if is_local and is_heic:
         with Image.open(fname_str) as img:
@@ -867,7 +867,7 @@ def to_rgb(
 def resize_image(
     tensor: Float[torch.Tensor, "b c h w"] | Bool[torch.Tensor, "b 1 h w"],
     /,
-    resolution: int | None | ImageSize,
+    resolution: int | ImageSize | None,
     mode: str,
     resize_min_max: Literal["min", "max"] = "min",
     modulo: int = 16,
@@ -983,7 +983,8 @@ def tile(image: Image.Image, mode: str = "1x1") -> dict[str, Image.Image]:
 
     """
     w, h = image.size
-    d_h, d_w = h // int(mode.split("x")[0]), w // int(mode.split("x")[1])
+    rows, columns = mode.split("x", maxsplit=1)
+    d_h, d_w = h // int(rows), w // int(columns)
     grid = product(range(0, h - h % d_h, d_h), range(0, w - w % d_w, d_w))
     out = {}
     for i, j in grid:

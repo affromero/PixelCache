@@ -50,10 +50,10 @@ def crop_from_bbox(
         ymin *= image_np.shape[0]
         xmax *= image_np.shape[1]
         ymax *= image_np.shape[0]
-    xmin = int(round(max(0, xmin)))
-    ymin = int(round(max(0, ymin)))
-    xmax = int(round(min(image_np.shape[1], xmax)))
-    ymax = int(round(min(image_np.shape[0], ymax)))
+    xmin = round(max(0, xmin))
+    ymin = round(max(0, ymin))
+    xmax = round(min(image_np.shape[1], xmax))
+    ymax = round(min(image_np.shape[0], ymax))
     return image_np[ymin:ymax, xmin:xmax]
 
 

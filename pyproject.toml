@@ -102,19 +102,6 @@ ignore = [
 preview = true
 select = ["ALL", "PLC2701"]
 
-[tool.ruff.lint.per-file-ignores]
-"scripts/hooks/*.py" = ["S603", "S607"]
-"src/pixelcache/_collections.py" = ["SLF001", "TC010"]
-"src/pixelcache/_types.py" = ["PLC0415"]
-"src/pixelcache/core.py" = ["SLF001"]
-"src/pixelcache/tools/bbox.py" = ["RUF046"]
-"src/pixelcache/tools/cache.py" = ["PLC0415"]
-"src/pixelcache/tools/image.py" = ["PLC0207", "RUF036", "S310"]
-"src/pixelcache/tools/mask.py" = ["ANN401", "TC006"]
-"src/pixelcache/tools/text.py" = ["PLR0917"]
-"tests/**" = ["D103", "PLC0415", "PTH100", "PTH103", "PTH107", "PTH108", "PTH110", "PTH113", "PTH118", "PTH119", "PTH120", "PTH123", "RUF043", "S101", "SLF001"]
-"tests/hooks/*.py" = ["S603", "S607"]
-
 [tool.tomlsort]
 all = true
 

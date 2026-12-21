@@ -178,8 +178,11 @@ class HashableDict(Mapping[_KT, _VT]):
             return False
         if self.__data.keys() != other.__data.keys():
             return False
+        # Bind once so comparisons read the stored values without copying
+        # tensor and image leaves through the public accessor.
+        other_data = other.__data
         return all(
-            _compare_values(a, other.__data[k]) for k, a in self.__data.items()
+            _compare_values(a, other_data[k]) for k, a in self.__data.items()
         )
 
     def to_dict(
@@ -459,7 +462,7 @@ class HashableList(Sequence[_T]):
         self,
         __index: SupportsIndex | slice,
         /,
-    ) -> _T | "HashableList[_T]":
+    ) -> "_T | HashableList[_T]":
         """Retrieve an element or a slice of elements from the HashableList.
 
             object.

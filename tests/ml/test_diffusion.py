@@ -4,6 +4,7 @@ import math
 
 import pytest
 import torch
+from numpy.testing import assert_, assert_equal
 
 from pixelcache.ml.diffusion import frame_offsets, prepare_vae_batch
 
@@ -23,13 +24,13 @@ def test_prepare_vae_batch_layout_normalization_and_contiguity() -> None:
 
     out = prepare_vae_batch(videos, temporal_factor=4, spatial_factor=8)
 
-    assert out.shape == (2, 3, 5, 8, 16)
-    assert out.is_contiguous()
+    assert_equal(out.shape, (2, 3, 5, 8, 16))
+    assert_(out.is_contiguous())
     expected = videos.permute(0, 2, 1, 3, 4) * 2.0 - 1.0
-    assert torch.allclose(out, expected)
-    assert out[0, 0, 0, 0, 0].item() == pytest.approx(-1.0)
-    assert out[0, 1, 0, 0, 0].item() == pytest.approx(0.0)
-    assert out[0, 2, 0, 0, 0].item() == pytest.approx(1.0)
+    assert_(torch.allclose(out, expected))
+    assert_(out[0, 0, 0, 0, 0].item() == pytest.approx(-1.0))
+    assert_(out[0, 1, 0, 0, 0].item() == pytest.approx(0.0))
+    assert_(out[0, 2, 0, 0, 0].item() == pytest.approx(1.0))
 
 
 @pytest.mark.parametrize(
@@ -59,8 +60,8 @@ def test_prepare_vae_batch_accepts_causal_temporal_and_single_image(
         temporal_factor=temporal_factor,
         spatial_factor=spatial_factor,
     )
-    assert out.shape == (1, 3, frames, spatial_factor, spatial_factor * 2)
-    assert out.is_contiguous()
+    assert_equal(out.shape, (1, 3, frames, spatial_factor, spatial_factor * 2))
+    assert_(out.is_contiguous())
 
 
 @pytest.mark.parametrize(
@@ -121,10 +122,10 @@ def test_prepare_vae_batch_preserves_dtype_and_device(
     """Preserve floating dtype and device without upcasting."""
     videos = torch.full((2, 5, 3, 8, 8), 0.75, dtype=dtype)
     out = prepare_vae_batch(videos, temporal_factor=4, spatial_factor=8)
-    assert out.dtype == dtype
-    assert out.device == videos.device
-    assert out.is_contiguous()
-    assert torch.allclose(out, torch.full_like(out, 0.5))
+    assert_equal(out.dtype, dtype)
+    assert_equal(out.device, videos.device)
+    assert_(out.is_contiguous())
+    assert_(torch.allclose(out, torch.full_like(out, 0.5)))
 
 
 def test_prepare_vae_batch_preserves_autograd_gradients() -> None:
@@ -138,8 +139,10 @@ def test_prepare_vae_batch_preserves_autograd_gradients() -> None:
     out = prepare_vae_batch(videos, temporal_factor=4, spatial_factor=8)
     torch.autograd.backward(out.sum())
 
-    assert videos.grad is not None
-    assert torch.allclose(videos.grad, torch.full_like(videos, 2.0))
+    if videos.grad is None:
+        msg = "Expected videos.grad to be present"
+        raise AssertionError(msg)
+    assert_(torch.allclose(videos.grad, torch.full_like(videos, 2.0)))
 
 
 def test_prepare_vae_batch_does_not_mutate_or_alias_inputs() -> None:
@@ -147,25 +150,25 @@ def test_prepare_vae_batch_does_not_mutate_or_alias_inputs() -> None:
     single = torch.rand((2, 1, 3, 8, 8), dtype=torch.float32)
     single_copy = single.clone()
     out_single = prepare_vae_batch(single, temporal_factor=4, spatial_factor=8)
-    assert torch.equal(single, single_copy)
+    torch.testing.assert_close(single, single_copy, rtol=0, atol=0)
     out_single.zero_()
-    assert torch.equal(single, single_copy)
+    torch.testing.assert_close(single, single_copy, rtol=0, atol=0)
 
     noncontig = torch.rand((2, 5, 3, 16, 8), dtype=torch.float32).transpose(
         -1,
         -2,
     )
-    assert not noncontig.is_contiguous()
+    assert_(not noncontig.is_contiguous())
     noncontig_copy = noncontig.clone()
     out_noncontig = prepare_vae_batch(
         noncontig,
         temporal_factor=4,
         spatial_factor=8,
     )
-    assert out_noncontig.is_contiguous()
-    assert torch.equal(noncontig, noncontig_copy)
+    assert_(out_noncontig.is_contiguous())
+    torch.testing.assert_close(noncontig, noncontig_copy, rtol=0, atol=0)
     out_noncontig.zero_()
-    assert torch.equal(noncontig, noncontig_copy)
+    torch.testing.assert_close(noncontig, noncontig_copy, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -220,6 +223,7 @@ def test_prepare_vae_batch_rejects_invalid_factors(
 def test_byte_vae_batch_maps_every_level_without_mutating_input(
     dtype: torch.dtype | None,
 ) -> None:
+    """Check all 256 byte levels and preserve the original clip."""
     levels = torch.arange(256, dtype=torch.uint8).reshape(1, 1, 1, 16, 16)
     video = levels.expand(2, 5, 3, 16, 16).transpose(-1, -2)
     original = video.clone()
@@ -227,10 +231,10 @@ def test_byte_vae_batch_maps_every_level_without_mutating_input(
         video, temporal_factor=4, spatial_factor=8, dtype=dtype
     )
     reference = original.double().transpose(1, 2).div(255).mul(2).sub(1)
-    assert result.is_contiguous()
-    assert result.dtype == (dtype or torch.float32)
+    assert_(result.is_contiguous())
+    assert_equal(result.dtype, dtype or torch.float32)
     torch.testing.assert_close(result, reference.to(result.dtype))
-    assert torch.equal(video, original)
+    torch.testing.assert_close(video, original, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -251,6 +255,7 @@ def test_byte_vae_batch_maps_every_level_without_mutating_input(
     ],
 )
 def test_byte_batch_stays_on_accelerator(device: str) -> None:
+    """Keep the normalized clip on the input accelerator."""
     video = torch.randint(256, (2, 5, 3, 16, 32), dtype=torch.uint8)
     result = prepare_vae_batch(
         video.to(device),
@@ -258,13 +263,14 @@ def test_byte_batch_stays_on_accelerator(device: str) -> None:
         spatial_factor=16,
         dtype=torch.float16,
     )
-    assert result.device.type == device
-    assert result.is_contiguous()
+    assert_equal(result.device.type, device)
+    assert_(result.is_contiguous())
     reference = video.transpose(1, 2).float().div(127.5).sub(1)
     torch.testing.assert_close(result.cpu(), reference.half())
 
 
 def test_vae_precision_conversion_preserves_gradients() -> None:
+    """Propagate gradients through precision changes and layout conversion."""
     video = torch.rand((1, 1, 3, 4, 4), requires_grad=True)
     result = prepare_vae_batch(
         video, temporal_factor=4, spatial_factor=4, dtype=torch.float64
@@ -302,9 +308,11 @@ def test_prepare_vae_batch_rejects_wrong_channels_rank_or_dtype() -> None:
 
 def test_frame_offsets_default_stride() -> None:
     """Return zero-based evenly spaced offsets when target_fps is omitted."""
-    assert frame_offsets(5, source_fps=30) == (0, 1, 2, 3, 4)
-    assert frame_offsets(4, source_fps=30.0, frame_stride=3) == (0, 3, 6, 9)
-    assert frame_offsets(1, source_fps=24, frame_stride=5) == (0,)
+    assert_equal(frame_offsets(5, source_fps=30), (0, 1, 2, 3, 4))
+    assert_equal(
+        frame_offsets(4, source_fps=30.0, frame_stride=3), (0, 3, 6, 9)
+    )
+    assert_equal(frame_offsets(1, source_fps=24, frame_stride=5), (0,))
 
 
 def test_frame_offsets_30_to_16_fps_int_and_float() -> None:
@@ -328,37 +336,40 @@ def test_frame_offsets_30_to_16_fps_int_and_float() -> None:
         28,
         30,
     )
-    assert frame_offsets(17, source_fps=30, target_fps=16) == expected
-    assert frame_offsets(17, source_fps=30.0, target_fps=16.0) == expected
-    assert frame_offsets(17, source_fps=30, target_fps=16.0) == expected
+    assert_equal(frame_offsets(17, source_fps=30, target_fps=16), expected)
+    assert_equal(frame_offsets(17, source_fps=30.0, target_fps=16.0), expected)
+    assert_equal(frame_offsets(17, source_fps=30, target_fps=16.0), expected)
 
 
 def test_frame_offsets_explicit_half_up_ties() -> None:
     """Break exact half ties upward rather than round-half-to-even."""
-    assert frame_offsets(4, source_fps=3, target_fps=2) == (0, 2, 3, 5)
-    assert frame_offsets(4, source_fps=5, target_fps=2) == (0, 3, 5, 8)
+    assert_equal(frame_offsets(4, source_fps=3, target_fps=2), (0, 2, 3, 5))
+    assert_equal(frame_offsets(4, source_fps=5, target_fps=2), (0, 3, 5, 8))
     offsets_30_16 = frame_offsets(13, source_fps=30, target_fps=16)
-    assert offsets_30_16[4] == 8
-    assert offsets_30_16[12] == 23
+    assert_equal(offsets_30_16[4], 8)
+    assert_equal(offsets_30_16[12], 23)
 
 
 def test_frame_offsets_no_cumulative_drift() -> None:
     """Maintain exact rational alignment without drift over long clips."""
     offsets = frame_offsets(16001, source_fps=30, target_fps=16)
-    assert offsets[0] == 0
-    assert offsets[1600] == 3000
-    assert offsets[-1] == 30000
-    assert all(offsets[idx + 8] - offsets[idx] == 15 for idx in range(1600))
+    assert_equal(offsets[0], 0)
+    assert_equal(offsets[1600], 3000)
+    assert_equal(offsets[-1], 30000)
+    assert_(all(offsets[idx + 8] - offsets[idx] == 15 for idx in range(1600)))
 
     decimal_offsets = frame_offsets(1000, source_fps=29.97, target_fps=14.985)
-    assert decimal_offsets == tuple(range(0, 2000, 2))
-    assert frame_offsets(6, source_fps=29.97, target_fps=29.97) == (
-        0,
-        1,
-        2,
-        3,
-        4,
-        5,
+    assert_equal(decimal_offsets, tuple(range(0, 2000, 2)))
+    assert_equal(
+        frame_offsets(6, source_fps=29.97, target_fps=29.97),
+        (
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+        ),
     )
 
 

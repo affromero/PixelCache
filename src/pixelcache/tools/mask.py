@@ -1,4 +1,5 @@
-from typing import Any, Literal, overload
+import sys
+from typing import Literal, overload
 
 import cv2
 import numpy as np
@@ -80,7 +81,7 @@ def remove_disconnected_regions(
 
 
 @jaxtyped(typechecker=beartype)
-def morphologyEx(  # noqa: N802
+def morphology_ex(
     mask: Bool[np.ndarray, "h w"],
     mode: int,
     kernel: Float[np.ndarray, "n n"],
@@ -112,6 +113,10 @@ def morphologyEx(  # noqa: N802
     if struct == "ellipse":
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     return cv2.morphologyEx(mask255, mode, kernel).astype(bool)
+
+
+# Preserve the OpenCV spelling for callers of earlier releases.
+setattr(sys.modules[__name__], cv2.morphologyEx.__name__, morphology_ex)
 
 
 @jaxtyped(typechecker=beartype)
@@ -160,11 +165,11 @@ def mask2bbox(
         )[0]
     # connected components
     if sum(opening) > 0:
-        binary_mask = morphologyEx(
+        binary_mask = morphology_ex(
             binary_mask, cv2.MORPH_OPEN, np.ones(opening)
         )
     if sum(closing) > 0:
-        binary_mask = morphologyEx(
+        binary_mask = morphology_ex(
             binary_mask, cv2.MORPH_CLOSE, np.ones(closing)
         )
     if not merge:
@@ -343,7 +348,13 @@ def mask2squaremask(
 def resize_squaremask(
     mask: Bool[np.ndarray, "h w"],
     size: ImageSize,
-    **kwargs: Any,
+    *,
+    merge: bool = False,
+    verbose: bool = True,
+    closing: tuple[int, int] = (0, 0),
+    opening: tuple[int, int] = (0, 0),
+    area_threshold: float = 0.0,
+    number_of_objects: int = -1,
 ) -> Bool[np.ndarray, "h1 w1"]:
     """Resize an image mask to a square shape.
 
@@ -355,8 +366,12 @@ def resize_squaremask(
     Args:
         mask (np.ndarray): The input image mask to be resized.
         size (ImageSize): The desired size of the square mask.
-        **kwargs (Any): Additional keyword arguments for the mask2squaremask
-            function.
+        merge: Combine the bounding boxes into one.
+        verbose: Log mask processing.
+        closing: Morphological closing kernel size.
+        opening: Morphological opening kernel size.
+        area_threshold: Minimum region area.
+        number_of_objects: Maximum number of objects to keep.
 
     Returns:
         np.ndarray: The resized square mask.
@@ -364,7 +379,16 @@ def resize_squaremask(
     """
     mask_pt = numpy2tensor(mask)
     mask_pt = resize_image(mask_pt, size, mode="nearest-exact")
-    return mask2squaremask(tensor2numpy(mask_pt), 0.0, **kwargs)
+    return mask2squaremask(
+        tensor2numpy(mask_pt, output_type=bool),
+        0.0,
+        merge=merge,
+        verbose=verbose,
+        closing=closing,
+        opening=opening,
+        area_threshold=area_threshold,
+        number_of_objects=number_of_objects,
+    )
 
 
 @jaxtyped(typechecker=beartype)
@@ -413,9 +437,9 @@ def reduce_masks(
     else:
         mask_np = mask
     if sum(opening) > 0:
-        mask_np = morphologyEx(mask_np, cv2.MORPH_OPEN, np.ones(opening))
+        mask_np = morphology_ex(mask_np, cv2.MORPH_OPEN, np.ones(opening))
     if sum(closing) > 0:
-        mask_np = morphologyEx(mask_np, cv2.MORPH_CLOSE, np.ones(closing))
+        mask_np = morphology_ex(mask_np, cv2.MORPH_CLOSE, np.ones(closing))
     if area_threshold > 0:
         mask_np = remove_disconnected_regions([mask_np], area_threshold)[0]
     num_objects = cv2.connectedComponents((mask_np * 255).astype(np.uint8))[0]

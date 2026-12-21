@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 import torch
+from numpy.testing import assert_, assert_equal
 
 from pixelcache import (
     ImageSize,
@@ -24,6 +25,7 @@ from pixelcache.ml.geometry import (
 def test_resize_batch_preserves_dtype_device_and_gradients(
     dtype: torch.dtype,
 ) -> None:
+    """Resize images and masks without moving data or detaching gradients."""
     images = torch.linspace(
         0.05, 0.95, steps=2 * 3 * 13 * 19, dtype=dtype
     ).reshape(2, 3, 13, 19)
@@ -37,29 +39,35 @@ def test_resize_batch_preserves_dtype_device_and_gradients(
         ImageSize(height=8, width=12),
         masks=masks,
     )
-    assert out_images.shape == (2, 3, 8, 12)
-    assert out_images.dtype == dtype
-    assert out_images.device == images.device
-    assert out_masks is not None
-    assert out_masks.shape == (2, 1, 8, 12)
-    assert out_masks.dtype == torch.bool
-    assert out_masks.device == masks.device
+    assert_equal(out_images.shape, (2, 3, 8, 12))
+    assert_equal(out_images.dtype, dtype)
+    assert_equal(out_images.device, images.device)
+    if out_masks is None:
+        msg = "Expected out_masks to be present"
+        raise AssertionError(msg)
+    assert_equal(out_masks.shape, (2, 1, 8, 12))
+    assert_equal(out_masks.dtype, torch.bool)
+    assert_equal(out_masks.device, masks.device)
 
     torch.autograd.backward(out_images.float().sum())
-    assert images.grad is not None
-    assert images.grad.dtype == dtype
-    assert bool(torch.isfinite(images.grad).all())
-    assert float(images.grad.float().abs().sum()) > 0.0
+    if images.grad is None:
+        msg = "Expected images.grad to be present"
+        raise AssertionError(msg)
+    assert_equal(images.grad.dtype, dtype)
+    assert_(bool(torch.isfinite(images.grad).all()))
+    assert_(float(images.grad.float().abs().sum()) > 0.0)
 
 
 def test_resize_batch_without_masks_returns_none_mask() -> None:
+    """Return no mask when the caller supplies only images."""
     images = torch.rand((2, 3, 10, 14), dtype=torch.float32)
     out_images, out_masks = resize_batch(images, ImageSize(height=6, width=8))
-    assert out_images.shape == (2, 3, 6, 8)
-    assert out_masks is None
+    assert_equal(out_images.shape, (2, 3, 6, 8))
+    assert_(out_masks is None)
 
 
 def test_resize_crop_batch_handles_odd_ratios_and_aligned_masks() -> None:
+    """Keep the center crop aligned when the aspect ratio is uneven."""
     images = torch.zeros((1, 3, 7, 21), dtype=torch.float32)
     images[:, :, :, 7:14] = 1.0
     masks = torch.zeros((1, 1, 7, 21), dtype=torch.bool)
@@ -67,19 +75,21 @@ def test_resize_crop_batch_handles_odd_ratios_and_aligned_masks() -> None:
 
     target = ImageSize(height=10, width=10)
     cover = compute_cover_size(ImageSize(height=7, width=21), target)
-    assert cover == ImageSize(height=10, width=30)
-    assert compute_center_crop_offset(cover, target) == (0, 10)
+    assert_equal(cover, ImageSize(height=10, width=30))
+    assert_equal(compute_center_crop_offset(cover, target), (0, 10))
 
     cropped_images, cropped_masks = resize_crop_batch(
         images,
         target,
         masks=masks,
     )
-    assert cropped_images.shape == (1, 3, 10, 10)
-    assert cropped_masks is not None
-    assert cropped_masks.shape == (1, 1, 10, 10)
-    assert bool(cropped_masks.all())
-    assert float(cropped_images.mean()) > 0.9
+    assert_equal(cropped_images.shape, (1, 3, 10, 10))
+    if cropped_masks is None:
+        msg = "Expected cropped_masks to be present"
+        raise AssertionError(msg)
+    assert_equal(cropped_masks.shape, (1, 1, 10, 10))
+    assert_(bool(cropped_masks.all()))
+    assert_(float(cropped_images.mean()) > 0.9)
 
 
 @pytest.mark.parametrize(
@@ -89,6 +99,7 @@ def test_resize_crop_batch_handles_odd_ratios_and_aligned_masks() -> None:
 def test_resize_crop_batch_and_normalize_preserve_gradients(
     dtype: torch.dtype,
 ) -> None:
+    """Backpropagate through cropping and channel normalization."""
     images = torch.linspace(
         0.1, 0.9, steps=2 * 3 * 15 * 9, dtype=dtype
     ).reshape(2, 3, 15, 9)
@@ -98,24 +109,27 @@ def test_resize_crop_batch_and_normalize_preserve_gradients(
         images,
         ImageSize(height=8, width=8),
     )
-    assert mask_out is None
+    assert_(mask_out is None)
     normalized = normalize_batch(
         cropped,
         mean=(0.5, 0.5, 0.5),
         std=(0.5, 0.5, 0.5),
     )
-    assert normalized.shape == (2, 3, 8, 8)
-    assert normalized.dtype == dtype
-    assert normalized.device == images.device
+    assert_equal(normalized.shape, (2, 3, 8, 8))
+    assert_equal(normalized.dtype, dtype)
+    assert_equal(normalized.device, images.device)
 
     torch.autograd.backward(normalized.float().square().mean())
-    assert images.grad is not None
-    assert images.grad.dtype == dtype
-    assert bool(torch.isfinite(images.grad).all())
-    assert float(images.grad.float().abs().sum()) > 0.0
+    if images.grad is None:
+        msg = "Expected images.grad to be present"
+        raise AssertionError(msg)
+    assert_equal(images.grad.dtype, dtype)
+    assert_(bool(torch.isfinite(images.grad).all()))
+    assert_(float(images.grad.float().abs().sum()) > 0.0)
 
 
 def test_normalize_batch_computes_exact_channel_statistics() -> None:
+    """Compare normalization with the expected per-channel values."""
     images = torch.tensor(
         [[[[1.0, 2.0]], [[3.0, 4.0]], [[5.0, 6.0]]]],
         dtype=torch.float32,
@@ -134,6 +148,7 @@ def test_normalize_batch_computes_exact_channel_statistics() -> None:
 def test_normalization_scales_bytes_before_channel_statistics(
     dtype: torch.dtype | None,
 ) -> None:
+    """Scale byte pixels to unit range before applying channel statistics."""
     pixels = torch.arange(256, dtype=torch.uint8).reshape(1, 1, 16, 16)
     images = pixels.expand(2, 3, 16, 16).transpose(2, 3)
     before = images.clone()
@@ -146,22 +161,24 @@ def test_normalization_scales_bytes_before_channel_statistics(
         reference - torch.tensor(mean, dtype=precision)[None, :, None, None]
     ) / torch.tensor(std, dtype=precision)[None, :, None, None]
     torch.testing.assert_close(output, reference)
-    assert torch.equal(images, before)
+    torch.testing.assert_close(images, before, rtol=0, atol=0)
 
 
 def test_normalization_preserves_input_and_gradient_across_dtypes() -> None:
+    """Keep the input intact and propagate gradients through dtype changes."""
     images = torch.rand(2, 1, 8, 8, requires_grad=True)
     before = images.detach().clone()
     output = normalize_batch(images, [0.5], [0.25], dtype=torch.float64)
     torch.autograd.backward(output.sum())
     torch.testing.assert_close(output, (before.double() - 0.5) / 0.25)
     torch.testing.assert_close(images.grad, torch.full_like(images, 4))
-    assert torch.equal(images, before)
+    torch.testing.assert_close(images, before, rtol=0, atol=0)
     with pytest.raises(ValueError, match="dtype"):
         normalize_batch(images, [0.5], [0.25], dtype=torch.uint8)
 
 
 def test_transforms_validate_inputs() -> None:
+    """Reject invalid shapes, mask alignment and normalization parameters."""
     images = torch.zeros((2, 3, 8, 8), dtype=torch.float32)
     with pytest.raises(ValueError, match="non-empty"):
         resize_batch(images[:0], ImageSize(height=4, width=4))
@@ -182,6 +199,7 @@ def test_transforms_validate_inputs() -> None:
     reason="CUDA device not available",
 )
 def test_transforms_preserve_cuda_device_and_reject_mismatch() -> None:
+    """Keep GPU results on CUDA and reject mixed devices."""
     device = torch.device("cuda")
     images = torch.rand(
         (2, 3, 12, 16),
@@ -195,20 +213,24 @@ def test_transforms_preserve_cuda_device_and_reject_mismatch() -> None:
         ImageSize(height=8, width=8),
         masks=masks,
     )
-    assert out_images.device.type == "cuda"
-    assert out_images.dtype == torch.float16
-    assert out_masks is not None
-    assert out_masks.device.type == "cuda"
+    assert_equal(out_images.device.type, "cuda")
+    assert_equal(out_images.dtype, torch.float16)
+    if out_masks is None:
+        msg = "Expected out_masks to be present"
+        raise AssertionError(msg)
+    assert_equal(out_masks.device.type, "cuda")
     normalized = normalize_batch(
         out_images,
         mean=(0.5, 0.5, 0.5),
         std=(0.5, 0.5, 0.5),
     )
-    assert normalized.device.type == "cuda"
-    assert normalized.dtype == torch.float16
+    assert_equal(normalized.device.type, "cuda")
+    assert_equal(normalized.dtype, torch.float16)
     torch.autograd.backward(normalized.float().sum())
-    assert images.grad is not None
-    assert images.grad.device.type == "cuda"
+    if images.grad is None:
+        msg = "Expected images.grad to be present"
+        raise AssertionError(msg)
+    assert_equal(images.grad.device.type, "cuda")
 
     cpu_mask = torch.ones((2, 1, 12, 16), dtype=torch.bool)
     with pytest.raises(ValueError, match="same device"):

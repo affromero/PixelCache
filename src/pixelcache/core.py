@@ -34,7 +34,7 @@ from pixelcache.tools.mask import (
     mask2bbox,
     mask2squaremask,
     mask_blend,
-    morphologyEx,
+    morphology_ex,
     remove_small_regions,
 )
 from pixelcache.tools.text import create_text
@@ -161,7 +161,7 @@ class HashableImage(ImageStorage):
         if size == self.size():
             return self
         is_binary = self.is_binary()
-        image = self.to_rgb()._image
+        image = self.to_rgb().raw_view()
         height = int(size.height)
         width = int(size.width)
         if isinstance(image, torch.Tensor):
@@ -237,7 +237,7 @@ class HashableImage(ImageStorage):
     @jaxtyped(typechecker=beartype)
     def to_gray(self) -> "HashableImage":
         """Convert the image to grayscale."""
-        image = self.to_rgb()._image
+        image = self.to_rgb().raw_view()
         if isinstance(image, torch.Tensor):
             if image.shape[1] == 3:
                 return HashableImage(
@@ -788,7 +788,7 @@ class HashableImage(ImageStorage):
         )
 
     @jaxtyped(typechecker=beartype)
-    def morphologyEx(  # noqa: N802
+    def morphology_ex(
         self,
         operation: Literal["erode", "dilate", "open", "close"],
         kernel: Float[np.ndarray, "k k"],
@@ -797,7 +797,7 @@ class HashableImage(ImageStorage):
         # https://docs.opencv.org/4.x/d9/d61/tutorial_py_morphological_ops.html
         _operation = getattr(cv2, f"MORPH_{operation.upper()}")
         return HashableImage(
-            morphologyEx(self.to_binary().numpy(), _operation, kernel),
+            morphology_ex(self.to_binary().numpy(), _operation, kernel),
         )
 
     @jaxtyped(typechecker=beartype)
@@ -903,3 +903,7 @@ class HashableImage(ImageStorage):
         mask_pt = mask.to_binary().tensor()
         image_pt[mask_pt.expand_as(image_pt)] = value
         return HashableImage(image_pt)
+
+
+# Preserve the OpenCV spelling for callers of earlier releases.
+setattr(HashableImage, cv2.morphologyEx.__name__, HashableImage.morphology_ex)

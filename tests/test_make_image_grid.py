@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from numpy.testing import assert_, assert_equal
+
 from pixelcache import (
     HashableDict,
     HashableImage,
@@ -45,8 +47,8 @@ def test_make_image_grid_accepts_hashable_dict(
         images, orientation="vertical", with_text=False
     )
     cell = ImageSize(height=16, width=16)
-    assert grid.size().height >= cell.height
-    assert grid.size().width >= cell.width * 3
+    assert_(grid.size().height >= cell.height)
+    assert_(grid.size().width >= cell.width * 3)
 
 
 def test_make_image_grid_preserves_key_order(
@@ -75,9 +77,9 @@ def test_make_image_grid_preserves_key_order(
     grid_np = grid.numpy()
     # 3 cells of width 16 → centre columns at x=8, 24, 40
     centres = [grid_np[8, x] for x in (8, 24, 40)]
-    assert tuple(centres[0]) == (255, 0, 0)
-    assert tuple(centres[1]) == (0, 255, 0)
-    assert tuple(centres[2]) == (0, 0, 255)
+    assert_equal(tuple(centres[0]), (255, 0, 0))
+    assert_equal(tuple(centres[1]), (0, 255, 0))
+    assert_equal(tuple(centres[2]), (0, 0, 255))
 
 
 def test_make_image_grid_does_not_mutate_input(
@@ -107,9 +109,9 @@ def test_make_image_grid_does_not_mutate_input(
         images, orientation="vertical", with_text=False
     )
 
-    assert hash(images) == before_dict_hash
-    assert [hash(images[k]) for k in images] == before_list_hashes
-    assert list(images.keys()) == before_keys
+    assert_equal(hash(images), before_dict_hash)
+    assert_equal([hash(images[k]) for k in images], before_list_hashes)
+    assert_equal(list(images.keys()), before_keys)
 
 
 def test_make_image_grid_pads_unequal_list_lengths(
@@ -131,5 +133,5 @@ def test_make_image_grid_pads_unequal_list_lengths(
         images, orientation="vertical", with_text=False
     )
     # 2 columns x 2 rows of 16x16 cells -> at least 32x32
-    assert grid.size().height >= 32
-    assert grid.size().width >= 32
+    assert_(grid.size().height >= 32)
+    assert_(grid.size().width >= 32)
