@@ -1,4 +1,4 @@
-"""Measure one CPU video batch per iteration, including VAE preparation."""
+"""Measure one video batch per iteration, including VAE preparation."""
 
 import resource
 import sys
@@ -31,6 +31,9 @@ def benchmark(
     decoder_threads: int = 1,
     iterations: int = 5,
     cache_dir: Path | None = None,
+    mmap_cache: bool = False,
+    single: bool = False,
+    mps: bool = False,
     compact: bool = False,
     half: bool = False,
 ) -> None:
@@ -39,35 +42,54 @@ def benchmark(
     Each start frame adds one sample to the batch. Compact mode loads uint8
     without masks. Half mode prepares float16 inputs instead of float32.
     Pass a cache directory to measure repeated reads after one warmup.
+    Use single with one window to skip stacking. MPS includes transfer
+    and waits for GPU completion on each iteration.
     """
     if iterations < 1:
         msg = "iterations must be positive"
         raise ValueError(msg)
     samples = [VideoSample(path=path, start_frame=i) for i in start_frames]
+    if single and len(samples) != 1:
+        msg = "single requires exactly one start frame"
+        raise ValueError(msg)
+    if mps and not torch.backends.mps.is_available():
+        msg = "MPS is unavailable"
+        raise RuntimeError(msg)
     clips = VideoDataset(
         samples,
         [ImageSize(height=height, width=width)],
         clip_length=frames,
         target_fps=fps,
         cache_dir=cache_dir,
+        mmap_cache=mmap_cache,
         decoder_threads=decoder_threads,
         output_dtype=torch.uint8 if compact else torch.float32,
         include_mask=not compact,
     )
-    sampler = BucketBatchSampler(clips, batch_size=len(samples), shuffle=False)
-    loader = DataLoader(clips, batch_sampler=sampler)
+    if single:
+        loader = DataLoader(clips, batch_size=None)
+    else:
+        sampler = BucketBatchSampler(
+            clips, batch_size=len(samples), shuffle=False
+        )
+        loader = DataLoader(clips, batch_sampler=sampler)
     times = []
     description = ""
     for step in range(iterations + 1):
         start = perf_counter()
         batch = next(iter(loader))
+        pixels = batch["video"]
+        if single:
+            pixels = pixels.unsqueeze(0)
         loaded = perf_counter()
         inputs = prepare_vae_batch(
-            batch["video"],
+            pixels.to("mps") if mps else pixels,
             temporal_factor=4,
             spatial_factor=16,
             dtype=torch.float16 if half else torch.float32,
         )
+        if mps:
+            torch.mps.synchronize()
         end = perf_counter()
         if step:
             times.append((loaded - start, end - loaded, end - start))
@@ -76,10 +98,10 @@ def benchmark(
             if "mask" in batch:
                 size += batch["mask"].nbytes
             description = (
-                f"{tuple(inputs.shape)} {inputs.dtype}, "
+                f"{tuple(inputs.shape)} {inputs.dtype} on {inputs.device}, "
                 f"RGB, masks and VAE inputs {size / 2**20:.1f} MiB"
             )
-        del batch, inputs
+        del batch, pixels, inputs
     load, prepare, total = (
         1000 * median(column) for column in zip(*times, strict=True)
     )

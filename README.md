@@ -168,6 +168,12 @@ By default, each batch contains `image` (float32 BCHW in \[0, 1\]), `caption`, `
 
 Caching is opt-in. A cache entry holds resized pixels and the mask before random crops and flips. Rebuild the dataset after changing source files. Deduplication keeps the first occurrence of each distinct combination of image bytes, mask bytes and caption.
 
+For repeated reads on local storage, pass `cache_dir=...` and `mmap_cache=True` to `ImageDataset` or `VideoDataset`. The first read writes an uncompressed `.pcmap` file. Later reads check its key, length and checksum, then expose the pixels through a private memory mapping. Editing a tensor leaves the file unchanged. Existing `.npz` caches remain the default. Trying both formats uses disk space for both.
+
+An uncropped, unflipped `torch.uint8` sample can share the mapped pixels until you release the tensor. Crops, flips and batching can allocate copies. Each read scans the full entry, so measure with your clip sizes and worker count. Only cache fixed video windows. Leave `cache_dir` unset for `random_start=True`. To clear entries, remove files after stopping the loader. Never truncate a live mapping.
+
+On Linux and macOS with Python 3.10 through 3.12, each live mapping holds one file descriptor. Keep batches below the process limit and release old samples promptly. On Python 3.13 and later, the loader uses [`trackfd=False`](https://docs.python.org/3.13/library/mmap.html#mmap.mmap) on these platforms.
+
 For inference on an existing batch, `resize_batch` stretches to the requested dimensions. `resize_crop_batch` preserves aspect ratio and center-crops. Both return a pair of images and optional masks. Floating-point images stay on the input device and keep their dtype and gradient history.
 
 ```python
@@ -274,12 +280,16 @@ for batch in loader:
 
 Both `read_clip` and `VideoDataset` accept `output_dtype` and `decoder_threads`. Start with one decoder thread per stream when using multiple workers. Try two or four with a single worker. More threads use extra decoder buffers. Nondefault counts require OpenCV's FFmpeg thread control. With multiple workers, try `prefetch_factor=1` to limit queued batches.
 
-Compare the same clip on Linux or macOS. Each run reports median CPU batch times after warmup and peak process memory. Add `--cache-dir .training-cache` to measure repeated cache hits or `--half` for float16 VAE inputs.
+Compare the same clip on Linux or macOS. Each run reports median batch times after warmup and peak process memory. Add `--half` for float16 VAE inputs. On a Mac with MPS, add `--mps` to include transfer and GPU synchronization in the preparation time.
 
 ```bash
 uv run python -m pixelcache.examples.benchmark_video --path clip.mp4
 uv run python -m pixelcache.examples.benchmark_video --path clip.mp4 --compact --decoder-threads 4
+uv run python -m pixelcache.examples.benchmark_video --path clip.mp4 --compact --cache-dir .training-cache --single
+uv run python -m pixelcache.examples.benchmark_video --path clip.mp4 --compact --cache-dir .training-cache --single --mmap-cache
 ```
+
+For one clip per step, `--single` skips the copy that stacks samples into a batch. In your training loop, use `DataLoader(clips, batch_size=None, num_workers=0)` and pass `sample["video"].unsqueeze(0)` to the device. This keeps the batch dimension and leaves metadata such as the caption unbatched. The same pattern works for `sample["image"]`.
 
 #### Reuse an open video decoder
 

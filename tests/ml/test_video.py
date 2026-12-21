@@ -10,6 +10,7 @@ import pytest
 import torch
 from beartype import beartype
 from jaxtyping import TypeCheckError, UInt8, jaxtyped
+from klogr.path import path_open
 from pydantic import ValidationError
 from torch.utils.data import DataLoader
 
@@ -349,6 +350,55 @@ def test_dataset_buckets_dedup_and_short_rejection(tmp_path: Path) -> None:
         VideoDataset([VideoSample(path=land)], buckets, clip_length=7)
 
 
+def test_mapped_clips_preserve_masks_and_reject_swapped_windows(
+    tmp_path: Path,
+) -> None:
+    frames, masks = _make_half_split_frames(10)
+    path = _write_mjpg_video(tmp_path / "sample.avi", frames)
+    mask = _write_mjpg_video(tmp_path / "mask.avi", masks)
+    samples = [
+        VideoSample(path=path, mask_path=mask, start_frame=i) for i in (0, 1)
+    ]
+    sizes = [ImageSize(height=24, width=24)]
+    with pytest.raises(ValueError, match="cache_dir"):
+        VideoDataset(samples, sizes, clip_length=5, mmap_cache=True)
+    reference = VideoDataset(
+        samples,
+        sizes,
+        clip_length=5,
+        output_dtype=torch.uint8,
+        random_crop=True,
+        flip_probability=0.5,
+    )
+    mapped = VideoDataset(
+        samples,
+        sizes,
+        clip_length=5,
+        output_dtype=torch.uint8,
+        random_crop=True,
+        flip_probability=0.5,
+        cache_dir=tmp_path,
+        mmap_cache=True,
+    )
+    _ = mapped[0]
+    first = next(tmp_path.glob("*.pcmap"))
+    for epoch in range(3):
+        for index in range(2):
+            expected = reference[epoch, index]
+            actual = mapped[epoch, index]
+            assert torch.equal(actual["video"], expected["video"])
+            assert torch.equal(actual["mask"], expected["mask"])
+            assert torch.equal(
+                actual["frame_indices"], expected["frame_indices"]
+            )
+    del actual
+    (second,) = set(tmp_path.glob("*.pcmap")) - {first}
+    with path_open(first, "rb") as source, path_open(second, "wb") as target:
+        target.write(source.read())
+    with pytest.raises(CacheCorruptionError, match="header"):
+        _ = mapped[1]
+
+
 def test_dataset_cache_isolation_corruption_and_live_change(
     tmp_path: Path,
 ) -> None:
@@ -592,6 +642,7 @@ def test_dataset_dataloader_workers(tmp_path: Path, *, compact: bool) -> None:
         [ImageSize(height=24, width=32)],
         clip_length=3,
         cache_dir=tmp_path / "worker_cache",
+        mmap_cache=compact,
         output_dtype=torch.uint8 if compact else torch.float32,
         include_mask=not compact,
     )
