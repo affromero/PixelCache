@@ -136,7 +136,7 @@ def test_prepare_vae_batch_preserves_autograd_gradients() -> None:
     )
 
     out = prepare_vae_batch(videos, temporal_factor=4, spatial_factor=8)
-    out.sum().backward()
+    torch.autograd.backward(out.sum())
 
     assert videos.grad is not None
     assert torch.allclose(videos.grad, torch.full_like(videos, 2.0))
@@ -213,8 +213,72 @@ def test_prepare_vae_batch_rejects_invalid_factors(
         )
 
 
+@pytest.mark.parametrize(
+    "dtype", [None, torch.float16, torch.bfloat16, torch.float64]
+)
+def test_byte_vae_batch_maps_every_level_without_mutating_input(
+    dtype: torch.dtype | None,
+) -> None:
+    levels = torch.arange(256, dtype=torch.uint8).reshape(1, 1, 1, 16, 16)
+    video = levels.expand(2, 5, 3, 16, 16).transpose(-1, -2)
+    original = video.clone()
+    result = prepare_vae_batch(
+        video, temporal_factor=4, spatial_factor=8, dtype=dtype
+    )
+    reference = original.double().transpose(1, 2).div(255).mul(2).sub(1)
+    assert result.is_contiguous()
+    assert result.dtype == (dtype or torch.float32)
+    torch.testing.assert_close(result, reference.to(result.dtype))
+    assert torch.equal(video, original)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA unavailable"
+            ),
+        ),
+        pytest.param(
+            "mps",
+            marks=pytest.mark.skipif(
+                not torch.backends.mps.is_available(), reason="MPS unavailable"
+            ),
+        ),
+    ],
+)
+def test_byte_batch_stays_on_accelerator(device: str) -> None:
+    video = torch.randint(256, (2, 5, 3, 16, 32), dtype=torch.uint8)
+    result = prepare_vae_batch(
+        video.to(device),
+        temporal_factor=4,
+        spatial_factor=16,
+        dtype=torch.float16,
+    )
+    assert result.device.type == device
+    assert result.is_contiguous()
+    reference = video.transpose(1, 2).float().div(127.5).sub(1)
+    torch.testing.assert_close(result.cpu(), reference.half())
+
+
+def test_vae_precision_conversion_preserves_gradients() -> None:
+    video = torch.rand((1, 1, 3, 4, 4), requires_grad=True)
+    result = prepare_vae_batch(
+        video, temporal_factor=4, spatial_factor=4, dtype=torch.float64
+    )
+    torch.autograd.backward(result.sum())
+    torch.testing.assert_close(result, video.double().transpose(1, 2) * 2 - 1)
+    torch.testing.assert_close(video.grad, torch.full_like(video, 2))
+    with pytest.raises(ValueError, match="dtype"):
+        prepare_vae_batch(
+            video, temporal_factor=4, spatial_factor=4, dtype=torch.uint8
+        )
+
+
 def test_prepare_vae_batch_rejects_wrong_channels_rank_or_dtype() -> None:
-    """Reject non-RGB channels, non-5D tensors, and non-float dtypes."""
+    """Reject non-RGB channels, non-5D tensors, and unsupported dtypes."""
     with pytest.raises(TypeError):
         prepare_vae_batch(
             torch.zeros((1, 5, 4, 8, 8), dtype=torch.float32),
@@ -229,7 +293,7 @@ def test_prepare_vae_batch_rejects_wrong_channels_rank_or_dtype() -> None:
         )
     with pytest.raises(TypeError):
         prepare_vae_batch(
-            torch.zeros((1, 5, 3, 8, 8), dtype=torch.uint8),
+            torch.zeros((1, 5, 3, 8, 8), dtype=torch.int16),
             temporal_factor=4,
             spatial_factor=8,
         )
