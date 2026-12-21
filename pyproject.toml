@@ -32,7 +32,7 @@ dependencies = [
   "tyro>=0.9.2",
   "xxhash>=3.5.0"
 ]
-description = "A versatile image processing library for Python with built-in support for caching, using Pillow, NumPy, and PyTorch."
+description = "Hashable images for Pillow, NumPy and PyTorch. Load images and video clips for training with aspect ratio buckets, aligned masks and memory-mapped caching."
 name = "pixelcache"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -4,7 +4,9 @@
 
 <img src="https://raw.githubusercontent.com/affromero/PixelCache/v0.1.0/pixelcache/assets/pixel_cache.png" width="100" height="100"/>
 
-**One hashable wrapper for images stored as PIL, NumPy, or PyTorch — convert between them on demand, hash them safely as cache keys, and stop transferring pixel data through disk.**
+**Wrap a Pillow image, NumPy array or PyTorch tensor in `HashableImage` to use it as a cache key and convert it on demand.**
+
+[Load images and video clips for training](#training-and-inference) with aspect ratio buckets, aligned masks and memory-mapped caching.
 
 [![PyPI](https://img.shields.io/pypi/v/pixelcache)](https://pypi.org/project/pixelcache/)
 [![Downloads](https://img.shields.io/pypi/dm/pixelcache)](https://pypi.org/project/pixelcache/)
@@ -94,17 +96,17 @@ Run `uv run python -m pixelcache.examples.visuals` to generate both PNGs in the 
 
 ## Installation
 
-```bash
-# From PyPI
-uv add pixelcache
-# or
-pip install pixelcache
+For image and video training, install from GitHub. This build includes the `py.typed` marker and type stubs for both `pixelcache` and `pixelcache.ml`.
 
-# From source
+```bash
 uv add git+https://github.com/affromero/pixelcache.git
+# or
+pip install git+https://github.com/affromero/pixelcache.git
 ```
 
-Requires Python ≥ 3.10. Runtime deps: numpy, torch, torchvision, pillow, opencv-python, pydantic, jaxtyping, beartype, xxhash, matplotlib, klogr, einops, pillow-heif, rich, tyro.
+For image conversion and caching, install from PyPI with `uv add pixelcache` or `pip install pixelcache`. Version 0.1.4 predates the training APIs.
+
+PixelCache requires Python 3.10 or later. See [`pyproject.toml`](https://github.com/affromero/PixelCache/blob/main/pyproject.toml) for the runtime dependencies.
 
 ## Training and inference
 
@@ -459,7 +461,7 @@ logger.success(f"Output saved to: {output}")
 
 ## Project conventions
 
-This project follows [`CLAUDE.md`](CLAUDE.md): jaxtyping shape/dtype annotations on public surfaces, `klogr.path` instead of raw `pathlib`, no `Any`/`# noqa`/`# type: ignore` in new code, files under 1000 lines, immutable value types where possible.
+See [`AGENTS.md`](https://github.com/affromero/PixelCache/blob/main/AGENTS.md) for the project conventions. Use jaxtyping for array shapes and dtypes, `klogr.path` for file operations and immutable values where practical. Keep files within 1,000 lines and avoid `Any` and lint or type suppressions.
 
 ## Contributing
 
@@ -473,18 +475,21 @@ MIT — see [`LICENSE.md`](LICENSE.md).
 
 ## You might also like
 
-If you found PixelCache useful, check out some other projects from the same author:
+| Recent projects                                                       | What they do                                                                        |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [**Sony Pi Camera**](https://github.com/affromero/sony-pi-camera)     | Control a Sony α7 III from a Raspberry Pi and schedule photos in a browser.         |
+| [**repo-maintenance**](https://github.com/affromero/repo-maintenance) | Check for unused code and dependencies in Python, TypeScript and Rust projects.     |
+| [**papernook**](https://github.com/affromero/papernook)               | Save papers from your browser, annotate PDFs and search your own library.           |
+| [**octoview**](https://github.com/affromero/octoview)                 | Preview Gaussian splats, meshes, EXR images and notebooks on GitHub and in VS Code. |
 
-|                                                                 |                                                                 |                   |
-| --------------------------------------------------------------- | --------------------------------------------------------------- | ----------------- |
-| [**DiffLogTest**](https://github.com/affromero/DiffLogTest)     | Snapshot testing through `print` output comparison              | Python · pytest   |
-| [**fairtrail**](https://github.com/affromero/fairtrail)         | Track flight prices over time. Self-hosted. Bring your own LLM. | Next.js · Prisma  |
-| [**gitpane**](https://github.com/affromero/gitpane)             | Multi-repo git workspace dashboard for the terminal             | Rust · TUI        |
-| [**kin3o**](https://github.com/affromero/kin3o)                 | AI-powered Lottie animation generator CLI                       | TypeScript · LLM  |
-| [**pricetoken**](https://github.com/affromero/pricetoken)       | Real-time LLM pricing API · REST + npm + historical data        | TypeScript        |
-| [**yazi-ssh.yazi**](https://github.com/affromero/yazi-ssh.yazi) | Browse remote filesystems in yazi over SSH                      | Lua · yazi plugin |
-| [**ply2lcc**](https://github.com/affromero/ply2lcc)             | Convert Gaussian Splats in PLY → XGRIDS LCC format              | Python · 3D       |
-| [**riasec-co**](https://github.com/affromero/riasec-co)         | Bayesian vocational orientation engine for Colombia             | npm · PyPI · CRAN |
+| Popular projects                                                             | What they do                                                                          |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [**Flight Finder**](https://github.com/affromero/flight-finder)              | Track prices for flights, hotels and rental cars and get alerts when prices change.   |
+| [**gitpane**](https://github.com/affromero/gitpane)                          | Track branches, worktrees and changes across repositories in the terminal or VS Code. |
+| [**NTIRE 2022 Inpainting**](https://github.com/affromero/NTIRE22_Inpainting) | Compare image inpainting methods with the challenge masks and evaluation tools.       |
+| [**Sotto**](https://github.com/affromero/Sotto)                              | Practice listening and speaking in a new language with lessons based on your notes.   |
+| [**SMILE**](https://github.com/affromero/SMILE)                              | Edit image attributes and spatial layout together.                                    |
+| [**kin3o**](https://github.com/affromero/kin3o)                              | Generate Lottie animations and dotLottie state machines from text in the terminal.    |
 
 ## What's new in 0.1.0
 
