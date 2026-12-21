@@ -4,18 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with pi
 
 ## What this is
 
-`pixelcache` is the image I/O wrapper used by Hax-CV. It is also published standalone on PyPI. Its job is to give callers a single `HashableImage` type that wraps a `numpy.ndarray`, `torch.Tensor`, or `PIL.Image.Image` with caching-friendly equality semantics, lazy I/O, and convenience operations (resize, crop, blend, color-space conversion, etc.).
-
-Pixelcache is the layer that wraps `cv2.imread` / `cv2.imwrite` / `PIL.Image.open` — those calls are appropriate **inside** pixelcache. The rule "use `HashableImage` instead of direct cv2/PIL" applies to *consumers* (e.g., Hax-CV), not to pixelcache itself.
+PixelCache wraps NumPy arrays, PyTorch tensors and Pillow images in `HashableImage`. The library handles image I/O, lazy file creation, caching and transformations. Direct calls to Pillow and OpenCV belong inside the library.
 
 ## Conventions
 
-Hax-CV's `CLAUDE.md` and forbidden-pattern rules apply here, with these unavoidable carveouts:
-
-| Hax-CV rule                                                   | Pixelcache stance                                                                                                                                                                                                                                               |
+| Rule                                                          | Pixelcache stance                                                                                                                                                                                                                                               |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cv2.imread` / `cv2.imwrite` / `Image.open` forbidden         | Allowed — pixelcache IS the wrapper                                                                                                                                                                                                                             |
-| `subprocess.run([..., "-m", "hax_3dllm..."])` forbidden       | N/A — pixelcache doesn't run Hax-CV                                                                                                                                                                                                                             |
 | `from klogr.path import path_*` required                      | Required. `klogr` is a runtime dep of pixelcache; the `path_*` helpers are reachable and used. The `Path \| str` type annotation may still be imported (`from pathlib import Path`) but operations (`Path.exists`, `Path.open`, etc.) must go through `path_*`. |
 | `from klogr import get_logger` instead of `print()`           | Required.                                                                                                                                                                                                                                                       |
 | No `Any` / `dict[str, Any]` / `list[Any]`                     | Required. Use TypeVar / ParamSpec / Protocol / explicit unions.                                                                                                                                                                                                 |
@@ -33,12 +28,12 @@ Hax-CV's `CLAUDE.md` and forbidden-pattern rules apply here, with these unavoida
 ```bash
 uv sync
 
-.venv/bin/pre-commit run --all-files
-.venv/bin/pytest tests/
-.venv/bin/mypy pixelcache/
+uv run pre-commit run --all-files
+uv run pytest tests/
+uv run ty check --error-on-warning
 ```
 
-The consumer venv (Hax-CV's `.venv`) has pixelcache editable-installed at `dependencies/pixelcache/`. Worktrees of pixelcache import from their own path — keep a separate venv per worktree if running tests locally.
+Each worktree needs its own virtual environment. The hooks limit each directory to 10 tracked Python, stub or shell files and each of those files to 1,000 lines.
 
 ## Public API surface
 
@@ -48,7 +43,7 @@ Single canonical import path:
 from pixelcache import HashableImage, HashableDict, HashableList, BoundingBox, ImageCrop, Points, ImageSize
 ```
 
-Internal modules live under `pixelcache/_hashable_image/`, `pixelcache/types/`, `pixelcache/data/`, `pixelcache/tools/`. External code MUST NOT import from `pixelcache.main` (that path is removed) or from private submodules — only from `pixelcache` directly.
+Implementation modules live under `src/pixelcache/`. Import public types from `pixelcache`.
 
 ## Performance contracts
 

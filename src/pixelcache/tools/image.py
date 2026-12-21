@@ -1,7 +1,7 @@
 from dataclasses import field
 from itertools import product
 from pathlib import Path
-from typing import Literal
+from typing import Literal, overload
 from urllib.request import urlopen
 
 import cv2
@@ -100,6 +100,9 @@ def read_image(
                 tensor = decode_jpeg(data, device="cpu")
             except RuntimeError:
                 tensor = decode_png(data, ImageReadMode.RGB)
+            if isinstance(tensor, list):
+                msg = "Expected a single decoded image"
+                raise TypeError(msg)
             return tensor[None] / 255.0
         with Image.open(fname_str) as img:
             return _pil_to_tensor(img)
@@ -282,7 +285,7 @@ def tensor2numpy(
     if _tensor.size(0) == 1:
         img_grid_np = _tensor[0].numpy()
     else:
-        img_grid_np: Float[np.ndarray, "3 h w"] = make_grid(  # type: ignore[no-redef]
+        img_grid_np = make_grid(
             _tensor,
             padding=padding,
             nrow=_tensor.size(0),
@@ -295,7 +298,7 @@ def tensor2numpy(
         # Unlike MATLAB, numpy.unit8/16() WILL NOT round by default.
         scale = 255.0 if output_type == np.uint8 else 65535.0
         img_np = (img_np * scale).round()
-    img_np_typed = img_np.astype(output_type)
+    img_np_typed: np.ndarray = img_np.astype(output_type)
     if img_np_typed.shape[-1] == 1:
         img_np_typed = img_np_typed[..., 0]
     return img_np_typed
@@ -750,6 +753,23 @@ def center_pad(
         w_pad - w // 2 : w_pad + w // 2 + w_mod,
     ] = image
     return new_np
+
+
+@overload
+def to_binary(rgb: Image.Image, threshold: float = 0.0) -> Image.Image: ...
+
+
+@overload
+def to_binary(
+    rgb: UInt8[np.ndarray, "h w 3"] | UInt8[np.ndarray, "h w"],
+    threshold: float = 0.0,
+) -> Bool[np.ndarray, "h w"]: ...
+
+
+@overload
+def to_binary(
+    rgb: Float[torch.Tensor, "1 c h w"], threshold: float = 0.0
+) -> Bool[torch.Tensor, "1 1 h w"]: ...
 
 
 @jaxtyped(typechecker=beartype)

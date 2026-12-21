@@ -5,8 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
+import torch
+from matplotlib import colormaps
 
 from pixelcache import HashableImage, ImageSize, Points
+from pixelcache.tools.mask import mask_iou, remove_disconnected_regions
 
 if TYPE_CHECKING:
     from jaxtyping import UInt8
@@ -112,3 +116,75 @@ def test_square_mask_can_merge_disjoint_regions_with_margin() -> None:
     expected[1:14, 2:15] = True
     assert not separate.numpy()[7, 8]
     assert np.array_equal(merged.numpy(), expected)
+
+
+@pytest.mark.parametrize("count", [1, 3, 8, 16])
+def test_mask_overlap_matches_pairwise_counts(count: int) -> None:
+    rng = np.random.default_rng(23)
+    first = rng.random((1, count, 7, 11)) > 0.6
+    second = rng.random(first.shape) > 0.7
+    first[0, 0] = False
+    second[0, 0] = False
+    other = second.swapaxes(0, 1)
+    overlap = np.logical_and(first, other).sum(axis=(2, 3))
+    union = np.logical_or(first, other).sum(axis=(2, 3))
+    expected = overlap / np.maximum(union, 1)
+    assert np.array_equal(mask_iou(first, second), expected)
+    assert np.array_equal(
+        mask_iou(first, second, just_intersection=True), overlap
+    )
+    a = torch.from_numpy(first)
+    b = torch.from_numpy(second)
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        scores = mask_iou(a, b)
+        counts = mask_iou(a, b, just_intersection=True)
+    torch.testing.assert_close(scores, torch.from_numpy(expected).float())
+    torch.testing.assert_close(counts, torch.from_numpy(overlap).float())
+
+
+def test_intersection_counts_survive_mixed_precision() -> None:
+    masks = torch.ones((1, 8, 17, 17), dtype=torch.bool)
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        counts = mask_iou(masks, masks, just_intersection=True)
+    assert torch.equal(counts, torch.full((8, 8), 289.0))
+
+
+def test_region_filter_preserves_single_item_batch() -> None:
+    mask = np.zeros((20, 20), dtype=bool)
+    mask[2:10, 2:10] = True
+    mask[18, 18] = True
+    filtered = remove_disconnected_regions([mask], 0.01)
+    assert isinstance(filtered, list)
+    assert filtered[0].shape == mask.shape
+    assert not filtered[0][18, 18]
+    assert filtered[0][3, 3]
+    assert np.array_equal(remove_disconnected_regions(mask, 0.01), filtered[0])
+    assert len(remove_disconnected_regions([mask, mask])) == 2
+
+
+def test_palette_maps_each_intensity_and_rejects_color() -> None:
+    values = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    image = HashableImage(values)
+    custom = np.stack(
+        [values.ravel(), 255 - values.ravel(), values.ravel()], axis=1
+    )
+    assert np.array_equal(image.apply_palette(custom).numpy(), custom[values])
+    colors = np.asarray(colormaps["viridis"](range(256)))
+    expected = (colors[:, :3] * 255).astype(np.uint8)
+    assert np.array_equal(
+        image.apply_palette("viridis").numpy(), expected[values]
+    )
+    with pytest.raises(ValueError, match="grayscale"):
+        image.apply_palette(custom).apply_palette("viridis")
+
+
+def test_tensor_arithmetic_leaves_inputs_unchanged() -> None:
+    data = torch.full((1, 3, 8, 8), 0.25)
+    left = HashableImage(data)
+    right = HashableImage(data * 2)
+    assert torch.equal((left + right).tensor(), data * 3)
+    assert torch.equal((right - left).tensor(), data)
+    assert torch.equal((left * 2).tensor(), data * 2)
+    assert torch.equal((right / 2).tensor(), data)
+    assert torch.equal(left.tensor(), data)
+    assert torch.equal(right.tensor(), data * 2)

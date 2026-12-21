@@ -133,7 +133,7 @@ def create_text(
         image = np.rot90(image, k=-1)
         texts.reverse()
 
-    white_image = []
+    labels = []
     # first get the best size for all texts
     sizes = []
     for text in texts:
@@ -159,8 +159,8 @@ def create_text(
             font_path=font_path,
             force_size=best_size,
         )[0]
-        white_image.append(disp_str)
-    white_image = np.hstack(white_image)
+        labels.append(np.asarray(disp_str))
+    white_image = np.hstack(labels)
     white_image = remove_white_text(white_image)
     image = np.vstack((white_image, image))
 

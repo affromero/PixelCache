@@ -68,11 +68,11 @@ def test_cached_hash_under_5us(
         hash(img)
     elapsed = time.perf_counter() - t0
     per_hash_us = (elapsed / iterations) * 1e6
-    # Hard ceiling: cached hash should be <1µs but the assertion budget
-    # is loose (5µs) to absorb CI scheduling jitter.
+    # Hard ceiling: cached hash should be <1us but the assertion budget
+    # is loose (5us) to absorb CI scheduling jitter.
     assert per_hash_us < 5.0, (
-        f"cached hash regressed to {per_hash_us:.2f}µs/call "
-        "(budget: <5µs, observed in dev: ~0.4µs)"
+        f"cached hash regressed to {per_hash_us:.2f}us/call "
+        "(budget: <5us, observed in dev: ~0.4us)"
     )
 
 

@@ -6,7 +6,8 @@ requires = ["hatchling"]
 dev = [
   "pre-commit>=4.0.1",
   "pytest-benchmark>=4.0",
-  "pytest>=8.0"
+  "pytest>=8.0",
+  "ty>=1.5.0,<2"
 ]
 
 [project]
@@ -49,10 +50,7 @@ init_typed = true
 warn_required_dynamic_aliases = true
 
 [tool.ruff]
-# Exclude a variety of commonly ignored directories.
-exclude = [
-  "logs/"
-]
+extend-exclude = ["logs"]
 indent-width = 4
 # Same as Black.
 line-length = 79
@@ -68,22 +66,54 @@ quote-style = "double"
 skip-magic-trailing-comma = false
 
 [tool.ruff.lint]
-# Allow unused variables when underscore-prefixed.
-# Allow fix for all enabled rules (when `--fix`) is provided.
+explicit-preview-rules = true
 fixable = ["ALL"]
-ignore = ["ANN401", "C901", "COM812", "CPY001", "D100", "D101", "D104", "D203", "D205", "D211", "D213", "D401", "D404", "D417", "E501", "ERA001", "F722", "F821", "G004", "ISC001", "N812", "NPY002", "PERF203", "PERF401", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004", "PLW2901", "RUF012", "S310", "S603", "S607", "SIM115", "SLF001", "T201", "TC010", "TRY301"]
-select = ["ALL"]
+ignore = [
+  "C901",
+  "COM812",
+  "CPY001",
+  "D100",
+  "D101",
+  "D104",
+  "D203",
+  "D205",
+  "D211",
+  "D213",
+  "D401",
+  "D404",
+  "D417",
+  "E501",
+  "ERA001",
+  "F722",
+  "G004",
+  "ISC001",
+  "N812",
+  "NPY002",
+  "PERF401",
+  "PLR0911",
+  "PLR0912",
+  "PLR0913",
+  "PLR0915",
+  "PLR2004",
+  "PLW2901",
+  "SIM115",
+  "UP037"
+]
+preview = true
+select = ["ALL", "PLC2701"]
 
 [tool.ruff.lint.per-file-ignores]
-# Keep local imports for circular dependencies and lazy loading.
-"**/pixelcache/_types.py" = ["PLC0415"]
-"**/pixelcache/tools/bbox.py" = ["RUF046"]
-"**/pixelcache/tools/cache.py" = ["PLC0415", "TC006"]
-"**/pixelcache/tools/image.py" = ["PLC0207", "RUF036"]
-"**/pixelcache/tools/mask.py" = ["TC006"]
-# Tests use `assert` (S101), short undocumented helpers (D103), and
-# stdlib pathlib / os.path freely (PTH*).
-"tests/**" = ["D103", "PLC0415", "PTH100", "PTH103", "PTH107", "PTH108", "PTH110", "PTH113", "PTH118", "PTH119", "PTH120", "PTH123", "RUF043", "S101"]
+"scripts/hooks/*.py" = ["S603", "S607"]
+"src/pixelcache/_collections.py" = ["SLF001", "TC010"]
+"src/pixelcache/_types.py" = ["PLC0415"]
+"src/pixelcache/core.py" = ["SLF001"]
+"src/pixelcache/tools/bbox.py" = ["RUF046"]
+"src/pixelcache/tools/cache.py" = ["PLC0415"]
+"src/pixelcache/tools/image.py" = ["PLC0207", "RUF036", "S310"]
+"src/pixelcache/tools/mask.py" = ["ANN401", "TC006"]
+"src/pixelcache/tools/text.py" = ["PLR0917"]
+"tests/**" = ["D103", "PLC0415", "PTH100", "PTH103", "PTH107", "PTH108", "PTH110", "PTH113", "PTH118", "PTH119", "PTH120", "PTH123", "RUF043", "S101", "SLF001"]
+"tests/hooks/*.py" = ["S603", "S607"]
 
 [tool.tomlsort]
 all = true

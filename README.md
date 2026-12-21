@@ -257,7 +257,9 @@ This project follows [`CLAUDE.md`](CLAUDE.md): jaxtyping shape/dtype annotations
 
 ## Contributing
 
-Run `uv sync` to install the package from `src/pixelcache/`. Before opening a pull request, run `uv run pre-commit run --all-files` and `uv run pytest tests/`.
+Run `uv sync` to install the package from `src/pixelcache/`. Install the Git hooks with `uv run pre-commit install --install-hooks`. Before opening a pull request, run `uv run pre-commit run --all-files` and `uv run pytest tests/`.
+
+The hooks check Ruff, mypy and ty. A ty warning fails the check. Each directory can contain up to 10 tracked Python, stub and shell files combined. Each of those files can have up to 1,000 lines.
 
 ## License
 

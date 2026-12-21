@@ -1,9 +1,4 @@
-"""Regression tests for methods kept after the Phase 3 cull.
-
-`morphologyEx` and `logical_or_reduce` have live Hax-CV callers; this
-file pins down their happy-path behavior so future cleanups can't
-silently break them.
-"""
+"""Regression tests for mask operations and caching."""
 
 from __future__ import annotations
 
@@ -12,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from pixelcache import HashableImage
+from pixelcache.tools.cache import lru_cache
 
 if TYPE_CHECKING:
     from jaxtyping import UInt8
@@ -44,3 +40,13 @@ def test_logical_or_reduce_union(
     # Union is a superset of either operand.
     assert merged.numpy().sum() >= a.numpy().sum()
     assert merged.numpy().sum() >= b.numpy().sum()
+
+
+def test_cached_function_accepts_multiple_argument_types() -> None:
+    @lru_cache(maxsize=4)
+    def make_label(index: int, *, name: str) -> list[str]:
+        return [name, str(index)]
+
+    original = make_label(1, name="image")
+    assert make_label(1, name="image") is original
+    assert make_label(2, name="mask") == ["mask", "2"]

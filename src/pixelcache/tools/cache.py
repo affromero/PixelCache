@@ -5,113 +5,43 @@ import string
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import ParamSpec, TypeVar, cast
 
 import jaxtyping
 from beartype import beartype
 
-_T = TypeVar("_T")
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 DISABLE_LRU_CACHE = os.getenv("DISABLE_LRU_CACHE", "False") == "True"
 DISABLE_JAXTYPING = os.getenv("DISABLE_JAXTYPING", "False") == "True"
 
 
-def lru_cache(maxsize: int | None = 128) -> Callable[[_T], _T]:
-    """Decorate a function with functools.lru_cache, unless in unit test mode.
+def lru_cache(
+    maxsize: int | None = 128,
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Keep the wrapped signature whether or not caching is enabled."""
 
-    This decorator wraps a function with functools.lru_cache, providing
-        caching
-    functionality for the function's results. However, if the code is
-        running in
-    unit test mode, the decorator is a no-op and does not provide caching.
+    def decorator(func: Callable[_P, _R]) -> Callable[_P, _R]:
+        if DISABLE_LRU_CACHE:
+            return func
+        cached = functools.lru_cache(maxsize=maxsize, typed=True)(func)
+        return cast("Callable[_P, _R]", cached)
 
-    Args:
-        func (Callable): The function to be decorated.
-
-    Returns:
-        Callable: The decorated function. If in unit test mode, returns the
-            original function
-        without caching. Otherwise, returns the function wrapped with
-            lru_cache, providing
-        caching of its results.
-
-    """
-
-    def decorator(func: Callable[[_T], _T]) -> Callable[[_T], _T]:
-        """Apply an LRU cache to the input function or return the function.
-
-            itself.
-
-        This decorator function applies an LRU cache to the given function
-            if the code is not running in unittest mode. If it is in
-            unittest mode, the function is returned as is.
-
-        Args:
-            func (Callable[..., Any]): The function to be decorated.
-
-        Returns:
-            Callable[..., Any]: The decorated function with an applied LRU
-                cache if not in unittest mode, or the original function if
-                in unittest mode.
-
-        """
-        # Use cache when not in unit test mode
-        if not DISABLE_LRU_CACHE:
-            # Apply functools lru_cache
-            return functools.lru_cache(maxsize=maxsize, typed=True)(func)
-
-        # No-operation decorator
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            """Act as a wrapper for another function, preserving its.
-
-                metadata and allowing flexible argument passing.
-
-            This function can be used to wrap another function,
-                maintaining its metadata. It accepts any number of
-                positional and keyword arguments, which are passed
-                directly to the wrapped function.
-
-            Args:
-                *args (Any): Represents any number of positional
-                    arguments that can be passed to the wrapped
-                    function.
-                **kwargs (Any): Represents any number of keyword
-                    arguments that can be passed to the wrapped
-                    function.
-
-            Returns:
-                Any: Returns the result of calling the wrapped function
-                    with the provided arguments and keyword arguments.
-
-            """
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    return cast(Callable[[_T], _T], decorator)
+    return decorator
 
 
-def jaxtyped(typechecker: Callable[[_T], _T] = beartype) -> Callable[[_T], _T]:
-    """Decorate a function with jaxtyping, unless in unit test mode.
+def jaxtyped(
+    typechecker: Callable[..., object] = beartype,
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Check shapes and types unless runtime checking is disabled."""
 
-    This decorator wraps a function with jaxtyping, providing
-        type checking for the function's arguments and return value.
-
-    """
-
-    def decorator(func: Callable[[_T], _T]) -> Callable[[_T], _T]:
-        """Apply jaxtyping to the input function or return the function.
-
-        This decorator function applies jaxtyping to the given function
-            if the code is not running in unittest mode. If it is in
-            unittest mode, the function is returned as is.
-        """
+    def decorator(func: Callable[_P, _R]) -> Callable[_P, _R]:
         if DISABLE_JAXTYPING:
             return func
         return jaxtyping.jaxtyped(typechecker=typechecker)(func)
 
-    return cast(Callable[[_T], _T], decorator)
+    return decorator
 
 
 def get_cache_dir() -> Path:
