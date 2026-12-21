@@ -2,11 +2,16 @@
 
 import hashlib
 import json
+import math
+import mmap
+import os
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
 import numpy as np
+import xxhash
 from beartype import beartype
 from jaxtyping import Bool, UInt8, jaxtyped
 from klogr.path import path_exists, path_mkdir, path_open, path_remove
@@ -16,10 +21,63 @@ from pydantic import BaseModel, ConfigDict
 from pixelcache.ml.io import IMAGE_INTERPOLATION, MASK_INTERPOLATION
 
 CACHE_FORMAT_VERSION = 1
+_MAGIC = b"PCMAP\x01"
+_HEADER_SIZE = 64
+_CHECKSUM_SIZE = 8
 
 
 class CacheCorruptionError(ValueError):
-    """Raised when a cached `.npz` entry is corrupt or fails validation."""
+    """Raised when a cached entry is corrupt or fails validation."""
+
+
+def cache_path(root: Path, digest: str, *, mapped: bool) -> Path:
+    """Keep mapped entries separate from existing NumPy archives."""
+    return root / (digest + (".pcmap" if mapped else ".npz"))
+
+
+def _header(target: Path) -> bytes:
+    # The key covers geometry, mask presence and the exact frame indices.
+    return (_MAGIC + bytes.fromhex(target.stem)).ljust(
+        _HEADER_SIZE - _CHECKSUM_SIZE, b"\x00"
+    )
+
+
+@jaxtyped(typechecker=beartype)
+def load_mapped(
+    target: Path, shape: tuple[int, ...], *, has_mask: bool
+) -> tuple[UInt8[np.ndarray, "*dims 3"], Bool[np.ndarray, "*dims"] | None]:
+    """Map a single validated entry. Each reader owns its private changes."""
+    count = math.prod(shape)
+    size = _HEADER_SIZE + count * (4 if has_mask else 3)
+    with path_open(target, "rb") as handle:
+        if os.fstat(handle.fileno()).st_size != size:
+            msg = f"Invalid mapped cache length in {target}"
+            raise CacheCorruptionError(msg)
+        # Validate and map the same descriptor even if a writer replaces it.
+        if sys.version_info >= (3, 13) and os.name == "posix":
+            data = mmap.mmap(
+                handle.fileno(), size, access=mmap.ACCESS_COPY, trackfd=False
+            )
+        else:
+            data = mmap.mmap(handle.fileno(), size, access=mmap.ACCESS_COPY)
+    offset = _HEADER_SIZE - _CHECKSUM_SIZE
+    if data[:offset] != _header(target):
+        data.close()
+        msg = f"Invalid mapped cache header in {target}"
+        raise CacheCorruptionError(msg)
+    with memoryview(data)[_HEADER_SIZE:] as payload:
+        checksum = xxhash.xxh3_64_digest(payload)
+    if data[offset:_HEADER_SIZE] != checksum:
+        data.close()
+        msg = f"Mapped cache checksum mismatch in {target}"
+        raise CacheCorruptionError(msg)
+    pixels = np.ndarray((*shape, 3), np.uint8, data, _HEADER_SIZE)
+    mask = (
+        np.ndarray(shape, np.bool_, data, _HEADER_SIZE + 3 * count)
+        if has_mask
+        else None
+    )
+    return pixels, mask
 
 
 class CacheKey(BaseModel):
@@ -68,28 +126,36 @@ def save_archive(
     ) as handle:
         temp = Path(handle.name)
         try:
-            has_mask = np.array(mask is not None, dtype=np.bool_)
-            if indices is None:
+            if target.suffix == ".pcmap":
+                rgb = np.ascontiguousarray(pixels).data.cast("B")
+                checksum = xxhash.xxh3_64(rgb)
+                labels = None
+                if mask is not None:
+                    labels = np.ascontiguousarray(mask).data.cast("B")
+                    checksum.update(labels)
+                handle.write(_header(target) + checksum.digest())
+                handle.write(rgb)
+                if labels is not None:
+                    handle.write(labels)
+            elif indices is None:
                 if mask is None:
-                    np.savez(handle, image=pixels, has_mask=has_mask)
+                    np.savez(handle, image=pixels, has_mask=False)
                 else:
-                    np.savez(
-                        handle, image=pixels, has_mask=has_mask, mask=mask
-                    )
+                    np.savez(handle, image=pixels, has_mask=True, mask=mask)
             else:
                 frames = np.asarray(indices, dtype=np.int64)
                 if mask is None:
                     np.savez(
                         handle,
                         video=pixels,
-                        has_mask=has_mask,
+                        has_mask=False,
                         frame_indices=frames,
                     )
                 else:
                     np.savez(
                         handle,
                         video=pixels,
-                        has_mask=has_mask,
+                        has_mask=True,
                         frame_indices=frames,
                         mask=mask,
                     )
@@ -185,25 +251,21 @@ def _extract_archive_arrays(
 
 
 class PreprocessedCache:
-    """Atomic `.npz` cache for deterministically resized image and mask pairs.
-
-    Entries are stored as single `.npz` files containing calibrated `uint8` RGB
-    images and optional `bool` masks, loaded strictly with `allow_pickle=False`
-    and validated against expected shapes and dtypes. No in-memory cache is
-    retained across reads.
-    """
+    """Atomic cache of resized RGB images and optional boolean masks."""
 
     def __init__(
         self,
         cache_dir: str | Path,
         *,
         version: int = CACHE_FORMAT_VERSION,
+        mmap_cache: bool = False,
     ) -> None:
         """Initialize the cache directory.
 
         Args:
-            cache_dir: Directory where `.npz` cache files are stored.
+            cache_dir: Directory where cache files are stored.
             version: Cache schema version included in every entry key.
+            mmap_cache: Use private memory mappings for repeated reads.
 
         Raises:
             ValueError: If `version` is not a positive integer.
@@ -214,11 +276,12 @@ class PreprocessedCache:
             raise ValueError(msg)
         self._cache_dir = Path(cache_dir)
         self._version = version
+        self._mapped = mmap_cache
         path_mkdir(self._cache_dir, parents=True, exist_ok=True)
 
     @property
     def cache_dir(self) -> Path:
-        """Return the root directory storing cached `.npz` entries."""
+        """Return the root directory storing cached entries."""
         return self._cache_dir
 
     @property
@@ -227,16 +290,8 @@ class PreprocessedCache:
         return self._version
 
     def entry_path(self, key: CacheKey) -> Path:
-        """Compute the on-disk `.npz` path for `key`.
-
-        Args:
-            key: Content-addressed `CacheKey`.
-
-        Returns:
-            Path to the `.npz` file inside `cache_dir`.
-
-        """
-        return self._cache_dir / f"{key.digest()}.npz"
+        """Compute the on-disk path for `key`."""
+        return cache_path(self._cache_dir, key.digest(), mapped=self._mapped)
 
     @jaxtyped(typechecker=beartype)
     def load(
@@ -268,6 +323,12 @@ class PreprocessedCache:
         if not path_exists(target_str):
             return None
 
+        if self._mapped:
+            return load_mapped(
+                target_path,
+                (key.cover_height, key.cover_width),
+                has_mask=key.mask_digest is not None,
+            )
         try:
             with path_open(target_str, "rb") as handle:
                 loaded = np.load(handle, allow_pickle=False)
@@ -303,7 +364,7 @@ class PreprocessedCache:
             mask: Optional `(H, W)` boolean mask matching `key`.
 
         Returns:
-            Path to the committed `.npz` cache file.
+            Path to the committed cache file.
 
         Raises:
             ValueError: If `image` or `mask` shapes or presence disagree with

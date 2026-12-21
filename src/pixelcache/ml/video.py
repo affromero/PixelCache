@@ -19,7 +19,12 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from torch.utils.data import Dataset
 from typing_extensions import NotRequired
 
-from pixelcache.ml.cache import CacheCorruptionError, save_archive
+from pixelcache.ml.cache import (
+    CacheCorruptionError,
+    cache_path,
+    load_mapped,
+    save_archive,
+)
 from pixelcache.ml.decode import (
     VideoMetadata,
     decode_clip,
@@ -202,17 +207,19 @@ def _extract_video_archive(
 
 
 class _VideoClipCache:
-    """Atomic uncompressed `.npz` cache for resized pre-augmentation clips."""
+    """Atomic cache of resized clips before augmentation."""
 
     def __init__(
         self,
         cache_dir: str | Path,
         *,
         version: int = VIDEO_CACHE_FORMAT_VERSION,
+        mmap_cache: bool = False,
     ) -> None:
         """Initialize the video cache directory."""
         self._cache_dir = Path(cache_dir)
         self._version = version
+        self._mapped = mmap_cache
         path_mkdir(self._cache_dir, parents=True, exist_ok=True)
 
     @property
@@ -221,8 +228,8 @@ class _VideoClipCache:
         return self._version
 
     def entry_path(self, key: VideoCacheKey) -> Path:
-        """Return the `.npz` path for `key`."""
-        return self._cache_dir / f"{key.digest()}.npz"
+        """Return the cache path for `key`."""
+        return cache_path(self._cache_dir, key.digest(), mapped=self._mapped)
 
     @jaxtyped(typechecker=beartype)
     def load(
@@ -237,6 +244,12 @@ class _VideoClipCache:
         target_str = str(target_path)
         if not path_exists(target_str):
             return None
+        if self._mapped:
+            return load_mapped(
+                target_path,
+                (len(key.frame_indices), key.cover_height, key.cover_width),
+                has_mask=key.mask_digest is not None,
+            )
         try:
             with path_open(target_str, "rb") as handle:
                 loaded = np.load(handle, allow_pickle=False)
@@ -260,7 +273,7 @@ class _VideoClipCache:
         video: UInt8[np.ndarray, "t h w 3"],
         mask: Bool[np.ndarray, "t h w"] | None,
     ) -> Path:
-        """Atomically persist a resized clip and optional mask as `.npz`."""
+        """Atomically persist a resized clip and optional mask."""
         return save_archive(
             self.entry_path(key), video, mask, key.frame_indices
         )
@@ -417,6 +430,7 @@ class VideoDataset(Dataset[VideoItem]):
         target_fps: float | None = None,
         random_start: bool = False,
         cache_dir: str | Path | None = None,
+        mmap_cache: bool = False,
         deduplicate: bool = False,
         seed: int = 0,
         random_crop: bool = False,
@@ -430,6 +444,7 @@ class VideoDataset(Dataset[VideoItem]):
         Set output_dtype to torch.uint8 to delay scaling until VAE preparation.
         Set include_mask=False for unmasked samples to omit the mask key.
         decoder_threads limits FFmpeg threads per stream in each worker.
+        mmap_cache uses private memory mappings for fixed windows in cache_dir.
         """
         validate_loader_output(
             output_dtype,
@@ -468,6 +483,9 @@ class VideoDataset(Dataset[VideoItem]):
                 f"got {flip_probability}"
             )
             raise ValueError(msg)
+        if mmap_cache and cache_dir is None:
+            msg = "mmap_cache requires cache_dir"
+            raise ValueError(msg)
         if random_start and cache_dir is not None:
             msg = (
                 "random_start=True cannot be combined with disk caching "
@@ -483,7 +501,9 @@ class VideoDataset(Dataset[VideoItem]):
         self._random_crop = random_crop
         self._flip_probability = float(flip_probability)
         self._cache = (
-            _VideoClipCache(cache_dir) if cache_dir is not None else None
+            _VideoClipCache(cache_dir, mmap_cache=mmap_cache)
+            if cache_dir is not None
+            else None
         )
 
         need_digest = deduplicate or cache_dir is not None

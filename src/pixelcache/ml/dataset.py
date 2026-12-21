@@ -125,6 +125,7 @@ class ImageDataset(Dataset[DatasetItem]):
         buckets: Sequence[ImageSize],
         *,
         cache_dir: str | Path | None = None,
+        mmap_cache: bool = False,
         deduplicate: bool = False,
         seed: int = 0,
         random_crop: bool = False,
@@ -138,7 +139,8 @@ class ImageDataset(Dataset[DatasetItem]):
             samples: Sequence of `ImageSample` entries.
             buckets: Non-empty sequence of positive integer `ImageSize`
                 buckets.
-            cache_dir: Optional directory for persistent `.npz` cover caches.
+            cache_dir: Optional directory for persistent cover caches.
+            mmap_cache: Memory-map cached pixels. Requires `cache_dir`.
             deduplicate: If `True`, drop exact duplicates matching
                 `(image_digest, mask_digest, caption)` while keeping first
                 occurrences.
@@ -183,8 +185,13 @@ class ImageDataset(Dataset[DatasetItem]):
         self._buckets = tuple(
             validate_positive_int_size(bucket) for bucket in buckets
         )
+        if mmap_cache and cache_dir is None:
+            msg = "mmap_cache requires cache_dir"
+            raise ValueError(msg)
         self._cache = (
-            PreprocessedCache(cache_dir) if cache_dir is not None else None
+            PreprocessedCache(cache_dir, mmap_cache=mmap_cache)
+            if cache_dir is not None
+            else None
         )
         self._seed = seed
         self._random_crop = random_crop

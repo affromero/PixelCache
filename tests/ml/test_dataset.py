@@ -114,8 +114,9 @@ def test_exif_orientation_swaps_header_and_keeps_image_mask_aligned(
 
 
 @pytest.mark.parametrize("flip", [0.0, 1.0])
+@pytest.mark.parametrize("mapped", [False, True])
 def test_byte_images_share_cached_crops_and_skip_placeholder_masks(
-    tmp_path: Path, flip: float
+    tmp_path: Path, flip: float, *, mapped: bool
 ) -> None:
     path = tmp_path / "gradient.png"
     rgb = np.arange(24 * 48 * 3).reshape(24, 48, 3).astype(np.uint8)
@@ -123,10 +124,13 @@ def test_byte_images_share_cached_crops_and_skip_placeholder_masks(
     samples = [ImageSample(path=path, caption=str(i)) for i in range(2)]
     buckets = [ImageSize(height=16, width=16)]
     cache = tmp_path / "cache"
+    with pytest.raises(ValueError, match="cache_dir"):
+        ImageDataset(samples, buckets, mmap_cache=True)
     compact = ImageDataset(
         samples,
         buckets,
         cache_dir=cache,
+        mmap_cache=mapped,
         random_crop=True,
         flip_probability=flip,
         output_dtype=torch.uint8,
@@ -136,12 +140,13 @@ def test_byte_images_share_cached_crops_and_skip_placeholder_masks(
         samples,
         buckets,
         cache_dir=cache,
+        mmap_cache=mapped,
         random_crop=True,
         flip_probability=flip,
     )
     batch = next(iter(DataLoader(compact, batch_size=2)))
     original = next(iter(DataLoader(regular, batch_size=2)))
-    assert len(list(cache.glob("*.npz"))) == 1
+    assert len(list(cache.glob("*.pcmap" if mapped else "*.npz"))) == 1
     assert "mask" not in batch
     assert not batch["has_mask"].any()
     assert batch["caption"] == original["caption"]

@@ -75,7 +75,10 @@ def test_persistent_workers_reproduce_the_requested_epoch(
     assert epochs[0] == epochs[2]
 
 
-def test_concurrent_writers_publish_one_reusable_entry(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mapped", [False, True])
+def test_concurrent_writers_publish_one_reusable_entry(
+    tmp_path: Path, *, mapped: bool
+) -> None:
     sample = _examples(tmp_path)[0]
     sizes = [ImageSize(height=16, width=16)]
     cache = tmp_path / "cache"
@@ -83,7 +86,9 @@ def test_concurrent_writers_publish_one_reusable_entry(tmp_path: Path) -> None:
     ready = Barrier(4, timeout=30)
 
     def read_cached() -> bytes:
-        dataset = ImageDataset([sample], sizes, cache_dir=cache)
+        dataset = ImageDataset(
+            [sample], sizes, cache_dir=cache, mmap_cache=mapped
+        )
         ready.wait()
         return dataset[0]["image"].numpy().tobytes()
 
@@ -93,7 +98,7 @@ def test_concurrent_writers_publish_one_reusable_entry(tmp_path: Path) -> None:
             assert future.result() == expected.numpy().tobytes()
     files = [path for path in cache.rglob("*") if path.is_file()]
     assert len(files) == 1
-    fresh = ImageDataset([sample], sizes, cache_dir=cache)
+    fresh = ImageDataset([sample], sizes, cache_dir=cache, mmap_cache=mapped)
     assert torch.equal(fresh[0]["image"], expected)
 
 

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 import torch
+from klogr.path import path_open
 from PIL import Image
 
 from pixelcache import (
@@ -39,8 +40,11 @@ def _write_mask_png(path: Path, height: int, width: int, seed: int) -> None:
     Image.fromarray(arr).save(path)
 
 
+@pytest.mark.parametrize("mapped", [False, True])
 def test_cache_hit_miss_and_uncached_produce_identical_tensors(
     tmp_path: Path,
+    *,
+    mapped: bool,
 ) -> None:
     img_path = tmp_path / "sample.png"
     mask_path = tmp_path / "sample_mask.png"
@@ -56,11 +60,13 @@ def test_cache_hit_miss_and_uncached_produce_identical_tensors(
     )
 
     uncached_ds = ImageDataset([sample], buckets)
-    cached_ds = ImageDataset([sample], buckets, cache_dir=cache_dir)
+    cached_ds = ImageDataset(
+        [sample], buckets, cache_dir=cache_dir, mmap_cache=mapped
+    )
 
     uncached_item = uncached_ds[0]
     miss_item = cached_ds[0]
-    cache_files = list(cache_dir.glob("*.npz"))
+    cache_files = list(cache_dir.glob("*.pcmap" if mapped else "*.npz"))
     assert len(cache_files) == 1
 
     hit_item = cached_ds[0]
@@ -70,6 +76,46 @@ def test_cache_hit_miss_and_uncached_produce_identical_tensors(
     assert torch.equal(uncached_item["mask"], miss_item["mask"])
     assert torch.equal(miss_item["mask"], hit_item["mask"])
     assert hit_item["has_mask"] is True
+
+
+def test_mapped_reads_are_private_and_detect_damaged_entries(
+    tmp_path: Path,
+) -> None:
+    key = CacheKey(
+        image_digest="a" * 64,
+        mask_digest="b" * 64,
+        target_height=8,
+        target_width=12,
+        cover_height=8,
+        cover_width=12,
+    )
+    cache = PreprocessedCache(tmp_path, mmap_cache=True)
+    image = np.arange(8 * 12 * 3, dtype=np.uint8).reshape(8, 12, 3)
+    mask = image[..., 0] > 100
+    entry = cache.save(key, image, mask)
+    assert PreprocessedCache(tmp_path).load(key) is None
+    first = cache.load(key)
+    assert first is not None
+    assert first[1] is not None
+    torch.from_numpy(first[0]).zero_()
+    first[1][:] = False
+    second = cache.load(key)
+    assert second is not None
+    np.testing.assert_array_equal(second[0], image)
+    np.testing.assert_array_equal(second[1], mask)
+    del first, second
+    with path_open(entry, "rb") as handle:
+        original = handle.read()
+    for damaged in (
+        original[:-1],
+        original + b"x",
+        b"x" + original[1:],
+        original[:-1] + b"x",
+    ):
+        with path_open(entry, "wb") as handle:
+            handle.write(damaged)
+        with pytest.raises(CacheCorruptionError):
+            cache.load(key)
 
 
 def test_cache_key_ignores_caption_and_invalidates_on_inputs(
