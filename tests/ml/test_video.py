@@ -1,6 +1,8 @@
 """Tests for OpenCV video clip decoding, `VideoDataset`, and batch ops."""
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import cv2
 import numpy as np
@@ -110,6 +112,54 @@ def test_read_clip_rgb_channel_order_and_stride(tmp_path: Path) -> None:
         assert abs(mean_r - expected_r) < 0.05
         assert abs(mean_g - (20 / 255.0)) < 0.05
         assert abs(mean_b - expected_b) < 0.05
+
+
+def test_open_decoder_rejects_cpu_fallback_and_malformed_batches() -> None:
+    decoder = MagicMock(get_frames_at=MagicMock())
+    decoder.__len__.return_value = 10
+    decoder.cpu_fallback = True
+    with pytest.raises(RuntimeError, match="CPU fallback"):
+        read_clip(decoder, clip_length=2)
+    decoder.cpu_fallback = False
+    for pixels in (
+        torch.zeros((2, 3, 4, 4)),
+        torch.zeros((1, 3, 4, 4), dtype=torch.uint8),
+        torch.zeros((2, 4, 4, 3), dtype=torch.uint8),
+    ):
+        decoder.get_frames_at.return_value = SimpleNamespace(data=pixels)
+        with pytest.raises(ValueError, match="uint8 TCHW"):
+            read_clip(decoder, clip_length=2)
+    with pytest.raises(ValueError, match="decoder_threads"):
+        read_clip(decoder, clip_length=2, decoder_threads=2)
+    with pytest.raises(ValueError, match="exceeds frame count"):
+        read_clip(decoder, start_frame=8, clip_length=2, frame_stride=2)
+    decoder.get_frames_at.side_effect = RuntimeError("decode error")
+    with pytest.raises(RuntimeError, match="decode error"):
+        read_clip(decoder, clip_length=2)
+
+
+def test_torchcodec_decoder_reads_multiple_windows(tmp_path: Path) -> None:
+    decoders = pytest.importorskip("torchcodec.decoders")
+    path = _write_mjpg_video(
+        tmp_path / "clip.avi", _make_indexed_rgb_frames(10)
+    )
+    decoder = decoders.VideoDecoder(path, device="cpu")
+    for start in (4, 0, 1):
+        expected = decoder[start : start + 6 : 2]
+        actual = read_clip(
+            decoder,
+            start_frame=start,
+            clip_length=3,
+            frame_stride=2,
+            output_dtype=torch.uint8,
+        )
+        assert torch.equal(actual, expected)
+        torch.testing.assert_close(
+            read_clip(
+                decoder, start_frame=start, clip_length=3, frame_stride=2
+            ),
+            expected.float() / 255,
+        )
 
 
 def test_read_clip_bounds_and_invalid_args(tmp_path: Path) -> None:

@@ -7,6 +7,8 @@ import torch
 from beartype import beartype
 from jaxtyping import Float, UInt8, jaxtyped
 
+from pixelcache.ml.transforms import normalization_dtype
+
 
 def _validate_positive_int(value: int, name: str) -> int:
     """Validate that `value` is a positive integer excluding booleans."""
@@ -80,17 +82,9 @@ def prepare_vae_batch(
             f"of spatial_factor={spatial_factor}"
         )
         raise ValueError(msg)
-    if dtype is not None and dtype not in (
-        torch.float16,
-        torch.bfloat16,
-        torch.float32,
-        torch.float64,
-    ):
-        msg = "dtype must be float16, bfloat16, float32 or float64"
-        raise ValueError(msg)
     is_byte = videos.dtype == torch.uint8
     output = videos.transpose(1, 2).to(
-        dtype=dtype or (torch.float32 if is_byte else videos.dtype),
+        dtype=normalization_dtype(videos.dtype, dtype),
         copy=True,
         memory_format=torch.contiguous_format,
     )

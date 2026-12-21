@@ -7,7 +7,7 @@ import zipfile
 from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
-from typing import TypedDict
+from typing import Protocol, TypedDict, runtime_checkable
 
 import numpy as np
 import torch
@@ -37,8 +37,10 @@ from pixelcache.ml.io import (
     IMAGE_INTERPOLATION,
     MASK_INTERPOLATION,
     FileFingerprint,
+    rgb_tensor,
     sha256_file,
     stat_file_fingerprint,
+    validate_loader_output,
     verify_file_fingerprint,
 )
 from pixelcache.ml.transforms import resize_crop_batch
@@ -264,32 +266,26 @@ class _VideoClipCache:
         )
 
 
-def _validate_output_dtype(output_dtype: torch.dtype) -> None:
-    if output_dtype not in (torch.float32, torch.uint8):
-        msg = "output_dtype must be torch.float32 or torch.uint8"
-        raise ValueError(msg)
+class _FrameBatch(Protocol):
+    @property
+    def data(self) -> UInt8[torch.Tensor, "t 3 h w"]: ...
 
 
-@jaxtyped(typechecker=beartype)
-def _video_tensor(
-    frames: UInt8[np.ndarray, "t h w 3"], output_dtype: torch.dtype
-) -> Float[torch.Tensor, "t 3 h w"] | UInt8[torch.Tensor, "t 3 h w"]:
-    """Keep byte clips as views until collation and convert floats directly."""
-    if any(stride < 0 for stride in frames.strides):
-        frames = frames.copy()
-    elif output_dtype == torch.uint8 and not frames.flags.c_contiguous:
-        frames = np.ascontiguousarray(frames)
-    pixels = torch.from_numpy(frames).permute(0, 3, 1, 2)
-    if output_dtype == torch.uint8:
-        return pixels
-    return pixels.to(
-        dtype=torch.float32, memory_format=torch.contiguous_format
-    ).div_(255.0)
+@runtime_checkable
+class _ClipDecoder(Protocol):
+    """The batch interface of a caller-owned TorchCodec VideoDecoder."""
+
+    def __len__(self) -> int: ...
+
+    def get_frames_at(self, indices: list[int]) -> _FrameBatch: ...
+
+    @property
+    def cpu_fallback(self) -> object: ...
 
 
 @jaxtyped(typechecker=beartype)
 def read_clip(
-    path: str | Path,
+    path: str | Path | _ClipDecoder,
     *,
     start_frame: int = 0,
     clip_length: int,
@@ -297,20 +293,46 @@ def read_clip(
     output_dtype: torch.dtype = torch.float32,
     decoder_threads: int = 1,
 ) -> Float[torch.Tensor, "t 3 h w"] | UInt8[torch.Tensor, "t 3 h w"]:
-    """Decode CPU TCHW RGB as float32 in [0, 1] or uint8 in [0, 255]."""
-    _validate_output_dtype(output_dtype)
+    """Decode TCHW RGB as float32 in [0, 1] or uint8 in [0, 255].
+
+    Paths use OpenCV on CPU. An open TorchCodec decoder supplies a batch
+    on its own device. Configure it for NCHW uint8 with exact seeking.
+    """
+    validate_loader_output(output_dtype)
     if type(start_frame) is not int or start_frame < 0:
         msg = "start_frame must be a non-negative integer"
         raise ValueError(msg)
     offsets = frame_offsets(
         clip_length, source_fps=1.0, frame_stride=frame_stride
     )
-    frames, _ = decode_clip(
-        Path(path),
-        tuple(start_frame + i for i in offsets),
-        decoder_threads=decoder_threads,
-    )
-    return _video_tensor(frames, output_dtype)
+    indices = tuple(start_frame + i for i in offsets)
+    if isinstance(path, str | Path):
+        frames, _ = decode_clip(
+            Path(path),
+            indices,
+            decoder_threads=decoder_threads,
+        )
+        return rgb_tensor(frames, output_dtype)
+    if type(decoder_threads) is not int or decoder_threads != 1:
+        msg = "Configure decoder_threads on the supplied decoder instead"
+        raise ValueError(msg)
+    if indices[-1] >= len(path):
+        msg = f"Requested frame {indices[-1]} exceeds frame count {len(path)}"
+        raise ValueError(msg)
+    batch = path.get_frames_at(indices=list(indices))
+    if path.cpu_fallback:
+        msg = f"Video decoder reported CPU fallback: {path.cpu_fallback}"
+        raise RuntimeError(msg)
+    pixels = batch.data
+    if (
+        pixels.ndim != 4
+        or pixels.shape[:2] != (clip_length, 3)
+        or pixels.numel() == 0
+        or pixels.dtype != torch.uint8
+    ):
+        msg = f"Expected {clip_length} uint8 TCHW RGB frames, got {pixels.shape} {pixels.dtype}"
+        raise ValueError(msg)
+    return rgb_tensor(pixels, output_dtype)
 
 
 @jaxtyped(typechecker=beartype)
@@ -409,14 +431,12 @@ class VideoDataset(Dataset[VideoItem]):
         Set include_mask=False for unmasked samples to omit the mask key.
         decoder_threads limits FFmpeg threads per stream in each worker.
         """
-        _validate_output_dtype(output_dtype)
+        validate_loader_output(
+            output_dtype,
+            include_mask=include_mask,
+            mask_paths=(sample.mask_path for sample in samples),
+        )
         validate_decoder_threads(decoder_threads)
-        if not isinstance(include_mask, bool):
-            msg = "include_mask must be a boolean"
-            raise TypeError(msg)
-        if not include_mask and any(s.mask_path is not None for s in samples):
-            msg = "include_mask=False cannot be used with mask_path"
-            raise ValueError(msg)
         self._output_dtype = output_dtype
         self._include_mask = include_mask
         self._decoder_threads = decoder_threads
@@ -713,7 +733,7 @@ class VideoDataset(Dataset[VideoItem]):
                 cropped_mask = cropped_mask[:, :, ::-1]
 
         item = VideoItem(
-            video=_video_tensor(cropped_frames, self._output_dtype),
+            video=rgb_tensor(cropped_frames, self._output_dtype),
             caption=record.caption,
             has_mask=cropped_mask is not None,
             frame_indices=torch.tensor(frame_indices, dtype=torch.int64),

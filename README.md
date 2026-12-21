@@ -164,7 +164,7 @@ if __name__ == "__main__":
     main()
 ```
 
-Each batch contains `image` (float32 BCHW in \[0, 1\]), `caption`, `mask` (boolean B1HW) and `has_mask`. An image without a mask gets an all-true mask. Call `set_epoch` before iterating to change the shuffle and augmentation reproducibly, including with persistent workers.
+By default, each batch contains `image` (float32 BCHW in \[0, 1\]), `caption`, `mask` (boolean B1HW) and `has_mask`. An image without a mask gets an all-true mask. Call `set_epoch` before iterating to change the shuffle and augmentation reproducibly, including with persistent workers.
 
 Caching is opt-in. A cache entry holds resized pixels and the mask before random crops and flips. Rebuild the dataset after changing source files. Deduplication keeps the first occurrence of each distinct combination of image bytes, mask bytes and caption.
 
@@ -179,6 +179,29 @@ masks = images[:, :1] > 0.5
 target = ImageSize(height=256, width=256)
 cropped, aligned = resize_crop_batch(images, target, masks)
 ```
+
+### Smaller image batches
+
+`ImageDataset` and `VideoDataset` both accept `output_dtype=torch.uint8` and `include_mask=False`. Eight 1024×1024 RGB images occupy 24 MiB as bytes. The default float32 images and masks occupy 104 MiB. If any sample has a mask, keep `include_mask=True` to load it alongside the byte images.
+
+```python
+import torch
+from torch.utils.data import DataLoader
+from pixelcache import ImageDataset, ImageSample, ImageSize, normalize_batch
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+dataset = ImageDataset(
+    [ImageSample(path="landscape.jpg", caption="Mountain lake")],
+    [ImageSize(height=512, width=768)],
+    output_dtype=torch.uint8,
+    include_mask=False,
+)
+for batch in DataLoader(dataset, batch_size=8, pin_memory=device.type == "cuda"):
+    pixels = batch["image"].to(device, non_blocking=True)
+    inputs = normalize_batch(pixels, mean=[0.5] * 3, std=[0.5] * 3)
+```
+
+`normalize_batch` scales byte inputs to \[0, 1\] before applying the per-channel statistics. Pass the bytes directly. The result defaults to float32 for bytes and preserves the dtype of floating inputs. Set `dtype=torch.float16` or `dtype=torch.bfloat16` to normalize in the model's precision. Both datasets can reuse the same cached pixels across output types.
 
 ### Video diffusion and LoRA
 
@@ -257,6 +280,27 @@ Compare the same clip on Linux or macOS. Each run reports median CPU batch times
 uv run python -m pixelcache.examples.benchmark_video --path clip.mp4
 uv run python -m pixelcache.examples.benchmark_video --path clip.mp4 --compact --decoder-threads 4
 ```
+
+#### Reuse an open video decoder
+
+For repeated reads from one file, pass an open [TorchCodec](https://github.com/meta-pytorch/torchcodec) `VideoDecoder` to `read_clip`. This keeps the index and decoder alive between windows. Install a TorchCodec build compatible with your PyTorch and FFmpeg versions. The example uses TorchCodec 1.0.
+
+```python
+import torch
+from torchcodec.decoders import VideoDecoder
+from pixelcache import read_clip
+
+decoder = VideoDecoder("clip.mp4", device="cpu", num_ffmpeg_threads=4)
+for start in (0, 32, 64):
+    clip = read_clip(
+        decoder, start_frame=start, clip_length=25, frame_stride=2,
+        output_dtype=torch.uint8,
+    )
+```
+
+Keep the decoder's default exact seeking, NCHW order and uint8 output. Set the device and thread count on the decoder. The clip stays on that device. If TorchCodec reports a CPU fallback, `read_clip` raises an error. File paths and `VideoDataset` still use OpenCV and require no TorchCodec installation.
+
+On macOS, OpenCV's bundled FFmpeg and a separate Homebrew FFmpeg can both register the same AVFoundation classes. If macOS warns about duplicate classes, check the FFmpeg builds before using both decoders in production.
 
 ## Basic Usage
 

@@ -5,7 +5,7 @@ from collections.abc import Sequence
 
 import torch
 from beartype import beartype
-from jaxtyping import Bool, Float, jaxtyped
+from jaxtyping import Bool, Float, UInt8, jaxtyped
 
 from pixelcache.ml.geometry import (
     compute_center_crop_offset,
@@ -139,24 +139,44 @@ def resize_crop_batch(
     return cropped_images, cropped_masks
 
 
+def normalization_dtype(
+    source: torch.dtype, dtype: torch.dtype | None
+) -> torch.dtype:
+    """Choose the floating output type shared by image and video normalization."""
+    if dtype is None:
+        return torch.float32 if source == torch.uint8 else source
+    if dtype not in (
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+        torch.float64,
+    ):
+        msg = "dtype must be float16, bfloat16, float32 or float64"
+        raise ValueError(msg)
+    return dtype
+
+
 @jaxtyped(typechecker=beartype)
 def normalize_batch(
-    images: Float[torch.Tensor, "b c h w"],
+    images: Float[torch.Tensor, "b c h w"] | UInt8[torch.Tensor, "b c h w"],
     mean: Sequence[float],
     std: Sequence[float],
+    *,
+    dtype: torch.dtype | None = None,
 ) -> Float[torch.Tensor, "b c h w"]:
-    """Normalize a floating BCHW batch channel-wise.
+    """Normalize a BCHW batch channel-wise on its current device.
 
-    Computes `(images - mean) / std` while preserving input device, dtype
-    (including `float16` and `bfloat16`), and autograd gradients.
+    Computes `(images - mean) / std` after scaling byte inputs to [0, 1].
+    Preserves autograd gradients and leaves the input unchanged.
 
     Args:
-        images: Input floating tensor of shape `(B, C, H, W)`.
+        images: Floating or uint8 tensor of shape `(B, C, H, W)`.
         mean: Per-channel mean sequence of length `C`.
         std: Per-channel positive standard deviation sequence of length `C`.
+        dtype: Defaults to float32 for bytes and the input dtype for floats.
 
     Returns:
-        Normalized floating tensor with the same shape, dtype, and device.
+        Normalized floating tensor with the same shape and device.
 
     Raises:
         ValueError: If `images` is empty, `mean` or `std` lengths do not match
@@ -181,14 +201,20 @@ def normalize_batch(
     if not all(math.isfinite(v) and v > 0.0 for v in std_vals):
         msg = f"std values must be finite and positive, got {std_vals}"
         raise ValueError(msg)
+    precision = normalization_dtype(images.dtype, dtype)
     mean_tensor = torch.tensor(
         mean_vals,
-        dtype=images.dtype,
+        dtype=precision,
         device=images.device,
     ).view(1, channels, 1, 1)
     std_tensor = torch.tensor(
         std_vals,
-        dtype=images.dtype,
+        dtype=precision,
         device=images.device,
     ).view(1, channels, 1, 1)
-    return (images - mean_tensor) / std_tensor
+    if images.dtype == precision:
+        return (images - mean_tensor).div_(std_tensor)
+    output = images.to(dtype=precision)
+    if images.dtype == torch.uint8:
+        output.div_(255.0)
+    return output.sub_(mean_tensor).div_(std_tensor)

@@ -214,7 +214,8 @@ def test_prepare_vae_batch_rejects_invalid_factors(
 
 
 @pytest.mark.parametrize(
-    "dtype", [None, torch.float16, torch.bfloat16, torch.float64]
+    "dtype",
+    [None, torch.float16, torch.bfloat16, torch.float32, torch.float64],
 )
 def test_byte_vae_batch_maps_every_level_without_mutating_input(
     dtype: torch.dtype | None,
