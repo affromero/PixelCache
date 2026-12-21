@@ -1,6 +1,6 @@
 import functools
+import hashlib
 import os
-import random
 import string
 import sys
 from collections.abc import Callable
@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import ParamSpec, TypeVar, cast
 
 import jaxtyping
+import numpy as np
 from beartype import beartype
+from klogr.path import path_exists, path_open
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -85,6 +87,18 @@ def get_cache_dir() -> Path:
     return cache_dir
 
 
+def sha256_file(path: Path) -> str:
+    """Compute the full SHA-256 digest of a file without loading it into RAM."""
+    if not path_exists(path):
+        msg = f"Cannot hash missing file: {path}"
+        raise FileNotFoundError(msg)
+    hasher = hashlib.sha256()
+    with path_open(path, "rb") as handle:
+        while chunk := handle.read(65536):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 @jaxtyped(typechecker=beartype)
 def sha256sum(filename: str) -> str:
     """Calculate the SHA-256 hash of a file and return the first 8 characters.
@@ -101,24 +115,26 @@ def sha256sum(filename: str) -> str:
             of the file.
 
     """
-    from sha256sum import sha256sum as _sha256sum
-
-    return _sha256sum(filename)[:8]
+    return sha256_file(Path(filename))[:8]
 
 
 @jaxtyped(typechecker=beartype)
 def pseudo_hash(idx: int, length: int = 6) -> str:
-    """Generate a pseudo-random hash based on the given index and length.
+    """Generate a reproducible ASCII label for an index.
 
-    Args:
-        idx (int): The index used to seed the random number generator.
-        length (int, optional): The length of the hash to be generated.
-            Defaults to 6.
-
-    Returns:
-        str: A string representing the pseudo-random hash generated based on
-            the given index and length.
-
+    Preserve the original Python MT19937 sequence without reseeding the
+    caller's generator. The seed is a list of 32-bit words even for small
+    integers. A scalar seed selects a different NumPy initialization.
     """
-    random.seed(idx)
-    return "".join(random.choice(string.ascii_letters) for _ in range(length))  # noqa: S311
+    seed = [
+        (abs(idx) >> shift) & 0xFFFFFFFF
+        for shift in range(0, max(1, idx.bit_length()), 32)
+    ]
+    rng = np.random.RandomState(seed)
+    letters: list[str] = []
+    # Python's choice draws the high six bits and rejects indices past Z.
+    while len(letters) < length:
+        index = int(rng.randint(0, 1 << 32, dtype=np.uint32)) >> 26
+        if index < len(string.ascii_letters):
+            letters.append(string.ascii_letters[index])
+    return "".join(letters)

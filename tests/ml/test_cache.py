@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 from klogr.path import path_open
+from numpy.testing import assert_, assert_equal
 from PIL import Image
 
 from pixelcache import (
@@ -46,6 +47,7 @@ def test_cache_hit_miss_and_uncached_produce_identical_tensors(
     *,
     mapped: bool,
 ) -> None:
+    """Compare the first cache write and subsequent read with a fresh decode."""
     img_path = tmp_path / "sample.png"
     mask_path = tmp_path / "sample_mask.png"
     cache_dir = tmp_path / "cache"
@@ -67,20 +69,29 @@ def test_cache_hit_miss_and_uncached_produce_identical_tensors(
     uncached_item = uncached_ds[0]
     miss_item = cached_ds[0]
     cache_files = list(cache_dir.glob("*.pcmap" if mapped else "*.npz"))
-    assert len(cache_files) == 1
+    assert_equal(len(cache_files), 1)
 
     hit_item = cached_ds[0]
 
-    assert torch.equal(uncached_item["image"], miss_item["image"])
-    assert torch.equal(miss_item["image"], hit_item["image"])
-    assert torch.equal(uncached_item["mask"], miss_item["mask"])
-    assert torch.equal(miss_item["mask"], hit_item["mask"])
-    assert hit_item["has_mask"] is True
+    torch.testing.assert_close(
+        uncached_item["image"], miss_item["image"], rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        miss_item["image"], hit_item["image"], rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        uncached_item["mask"], miss_item["mask"], rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        miss_item["mask"], hit_item["mask"], rtol=0, atol=0
+    )
+    assert_(hit_item["has_mask"] is True)
 
 
 def test_mapped_reads_are_private_and_detect_damaged_entries(
     tmp_path: Path,
 ) -> None:
+    """Keep edits private and reject corrupt headers, lengths and payloads."""
     key = CacheKey(
         image_digest="a" * 64,
         mask_digest="b" * 64,
@@ -93,16 +104,22 @@ def test_mapped_reads_are_private_and_detect_damaged_entries(
     image = np.arange(8 * 12 * 3, dtype=np.uint8).reshape(8, 12, 3)
     mask = image[..., 0] > 100
     entry = cache.save(key, image, mask)
-    assert PreprocessedCache(tmp_path).load(key) is None
+    assert_(PreprocessedCache(tmp_path).load(key) is None)
     first = cache.load(key)
-    assert first is not None
-    assert first[1] is not None
-    assert first[0].shape == image.shape
-    assert first[1].shape == mask.shape
+    if first is None:
+        msg = "Expected first to be present"
+        raise AssertionError(msg)
+    if first[1] is None:
+        msg = "Expected first[1] to be present"
+        raise AssertionError(msg)
+    assert_equal(first[0].shape, image.shape)
+    assert_equal(first[1].shape, mask.shape)
     torch.from_numpy(first[0]).zero_()
     first[1][:] = False
     second = cache.load(key)
-    assert second is not None
+    if second is None:
+        msg = "Expected second to be present"
+        raise AssertionError(msg)
     np.testing.assert_array_equal(second[0], image)
     np.testing.assert_array_equal(second[1], mask)
     del first, second
@@ -123,6 +140,7 @@ def test_mapped_reads_are_private_and_detect_damaged_entries(
 def test_cache_key_ignores_caption_and_invalidates_on_inputs(
     tmp_path: Path,
 ) -> None:
+    """Reuse captions but distinguish different content, masks and sizes."""
     img_a = tmp_path / "a.png"
     img_b = tmp_path / "b.png"
     mask_a = tmp_path / "mask_a.png"
@@ -148,10 +166,12 @@ def test_cache_key_ignores_caption_and_invalidates_on_inputs(
     )
     item_one = ds_caption_one[0]
     item_two = ds_caption_two[0]
-    assert len(list(cache_dir.glob("*.npz"))) == 1
-    assert torch.equal(item_one["image"], item_two["image"])
-    assert item_one["caption"] == "alpha"
-    assert item_two["caption"] == "beta"
+    assert_equal(len(list(cache_dir.glob("*.npz"))), 1)
+    torch.testing.assert_close(
+        item_one["image"], item_two["image"], rtol=0, atol=0
+    )
+    assert_equal(item_one["caption"], "alpha")
+    assert_equal(item_two["caption"], "beta")
 
     ds_new_image = ImageDataset(
         [ImageSample(path=img_b, caption="alpha", mask_path=mask_a)],
@@ -159,7 +179,7 @@ def test_cache_key_ignores_caption_and_invalidates_on_inputs(
         cache_dir=cache_dir,
     )
     _ = ds_new_image[0]
-    assert len(list(cache_dir.glob("*.npz"))) == 2
+    assert_equal(len(list(cache_dir.glob("*.npz"))), 2)
 
     ds_new_mask = ImageDataset(
         [ImageSample(path=img_a, caption="alpha", mask_path=mask_b)],
@@ -167,7 +187,7 @@ def test_cache_key_ignores_caption_and_invalidates_on_inputs(
         cache_dir=cache_dir,
     )
     _ = ds_new_mask[0]
-    assert len(list(cache_dir.glob("*.npz"))) == 3
+    assert_equal(len(list(cache_dir.glob("*.npz"))), 3)
 
     ds_new_bucket = ImageDataset(
         [ImageSample(path=img_a, caption="alpha", mask_path=mask_a)],
@@ -175,10 +195,11 @@ def test_cache_key_ignores_caption_and_invalidates_on_inputs(
         cache_dir=cache_dir,
     )
     _ = ds_new_bucket[0]
-    assert len(list(cache_dir.glob("*.npz"))) == 4
+    assert_equal(len(list(cache_dir.glob("*.npz"))), 4)
 
 
 def test_cache_version_invalidates_previous_entries(tmp_path: Path) -> None:
+    """Keep incompatible versions in separate cache entries."""
     cache_v1 = PreprocessedCache(tmp_path / "cache", version=1)
     cache_v2 = PreprocessedCache(tmp_path / "cache", version=2)
     image = np.zeros((16, 16, 3), dtype=np.uint8)
@@ -202,13 +223,16 @@ def test_cache_version_invalidates_previous_entries(tmp_path: Path) -> None:
         cover_width=16,
     )
     cache_v1.save(key_v1, image)
-    assert cache_v1.load(key_v1) is not None
-    assert cache_v2.load(key_v2) is None
+    if cache_v1.load(key_v1) is None:
+        msg = "Expected cache_v1.load(key_v1) to be present"
+        raise AssertionError(msg)
+    assert_(cache_v2.load(key_v2) is None)
 
 
 def test_cache_rejects_corrupt_mismatched_and_pickled_entries(
     tmp_path: Path,
 ) -> None:
+    """Reject malformed data before exposing pixels to the caller."""
     cache = PreprocessedCache(tmp_path / "cache")
     key = CacheKey(
         image_digest="b" * 64,

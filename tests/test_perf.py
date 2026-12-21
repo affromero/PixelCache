@@ -13,13 +13,18 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+import pytest
+from numpy.testing import assert_
+
 if TYPE_CHECKING:
     import numpy as np
     from jaxtyping import UInt8
 
 from pixelcache import HashableImage
+from pixelcache.tools.image import read_image
 
 
+@pytest.mark.usefixtures("empty_temp_dir")
 def test_ctor_from_numpy_is_disk_free(
     large_rgb_np: UInt8[np.ndarray, "2048 2048 3"],
 ) -> None:
@@ -30,7 +35,7 @@ def test_ctor_from_numpy_is_disk_free(
     is created until `get_filename()` is called.
     """
     img = HashableImage(large_rgb_np)
-    assert img._image_str is None
+    assert_(img.is_rgb())
 
 
 def test_ctor_from_numpy_under_5ms(
@@ -50,9 +55,10 @@ def test_ctor_from_numpy_under_5ms(
         _ = HashableImage(large_rgb_np)
     elapsed = time.perf_counter() - t0
     per_ctor_ms = (elapsed / iterations) * 1000
-    assert per_ctor_ms < 5.0, (
+    assert_(
+        per_ctor_ms < 5.0,
         f"ctor regressed to {per_ctor_ms:.2f}ms/call "
-        "(budget: <5ms, pre-refactor: ~10ms)"
+        "(budget: <5ms, pre-refactor: ~10ms)",
     )
 
 
@@ -70,9 +76,10 @@ def test_cached_hash_under_5us(
     per_hash_us = (elapsed / iterations) * 1e6
     # Hard ceiling: cached hash should be <1us but the assertion budget
     # is loose (5us) to absorb CI scheduling jitter.
-    assert per_hash_us < 5.0, (
+    assert_(
+        per_hash_us < 5.0,
         f"cached hash regressed to {per_hash_us:.2f}us/call "
-        "(budget: <5us, observed in dev: ~0.4us)"
+        "(budget: <5us, observed in dev: ~0.4us)",
     )
 
 
@@ -85,8 +92,6 @@ def test_read_image_jpeg_under_500ms(large_rgb_jpg: str) -> None:
     double-decode would have been ~2x this. For tight JPEG perf, a
     follow-up could swap to `pyturbojpeg` or `nvjpeg`.
     """
-    from pixelcache.tools.image import read_image
-
     # Warm up torchvision: first decode pays JIT + module-load cost.
     _ = read_image(large_rgb_jpg)
     iterations = 3
@@ -95,6 +100,7 @@ def test_read_image_jpeg_under_500ms(large_rgb_jpg: str) -> None:
         _ = read_image(large_rgb_jpg)
     elapsed = time.perf_counter() - t0
     per_read_ms = (elapsed / iterations) * 1000
-    assert per_read_ms < 500.0, (
-        f"read_image regressed to {per_read_ms:.1f}ms/call (budget: <500ms)"
+    assert_(
+        per_read_ms < 500.0,
+        f"read_image regressed to {per_read_ms:.1f}ms/call (budget: <500ms)",
     )

@@ -375,11 +375,10 @@ def draw_text(
     position: tuple[int, int],
     font_path: str | Path | None = None,
     font_size: float = 20.0,
-    color: tuple[int, int, int] = (255, 255, 255),
+    *positional_color: tuple[int, int, int],
+    color: tuple[int, int, int] | None = None,
 ) -> np.ndarray | Image.Image:
-    """Draw specified text on an image at a given position using a specific.
-
-        font and color.
+    """Draw text on an image using the requested font and color.
 
     Args:
         image (Union[np.ndarray, PIL.Image.Image]): The input image, which
@@ -391,6 +390,7 @@ def draw_text(
             text. Defaults to 'default_font_path'.
         font_size (float, optional): The size of the font to be used for
             drawing the text. Defaults to 20.0.
+        positional_color: Optional sixth positional argument for older callers.
         color (Tuple[int, int, int], optional): The color of the text to be
             drawn on the image. Defaults to white (255, 255, 255).
 
@@ -401,6 +401,13 @@ def draw_text(
             object was input, a PIL Image object is returned.
 
     """
+    if len(positional_color) > 1 or (positional_color and color is not None):
+        msg = "draw_text accepts only one color"
+        raise TypeError(msg)
+    if positional_color:
+        color = positional_color[0]
+    if color is None:
+        color = (255, 255, 255)
     if isinstance(image, Image.Image):
         is_pil = True
         image = np.asarray(image)

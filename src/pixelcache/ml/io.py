@@ -1,6 +1,5 @@
 """EXIF-aware image/mask I/O, hashing, and deterministic cover resizing."""
 
-import hashlib
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict
 
 from pixelcache.ml.geometry import validate_positive_int_size
+from pixelcache.tools import cache
 from pixelcache.tools.image import ImageSize
 
 EXIF_ORIENTATION_TAG = 274
@@ -20,7 +20,6 @@ EXIF_SWAP_ORIENTATIONS = frozenset({5, 6, 7, 8})
 MASK_UINT8_THRESHOLD = 128
 IMAGE_INTERPOLATION = "uint8_bilinear_antialias"
 MASK_INTERPOLATION = "nearest-exact"
-_HASH_CHUNK_BYTES = 65536
 
 
 def validate_loader_output(
@@ -136,27 +135,8 @@ def verify_file_fingerprint(
 
 
 def sha256_file(path: Path) -> str:
-    """Compute the full 64-character SHA-256 hex digest of a local file.
-
-    Args:
-        path: Local file path to hash.
-
-    Returns:
-        Lowercase 64-character hexadecimal SHA-256 digest.
-
-    Raises:
-        FileNotFoundError: If `path` does not exist.
-
-    """
-    path_str = str(path)
-    if not path_exists(path_str):
-        msg = f"Cannot hash missing file: {path}"
-        raise FileNotFoundError(msg)
-    hasher = hashlib.sha256()
-    with path_open(path_str, "rb") as handle:
-        while chunk := handle.read(_HASH_CHUNK_BYTES):
-            hasher.update(chunk)
-    return hasher.hexdigest()
+    """Hash a dataset source using the shared streaming file digest."""
+    return cache.sha256_file(path)
 
 
 def read_image_header_size(path: Path) -> ImageSize:

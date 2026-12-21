@@ -10,19 +10,31 @@ the project — no raw `np.ndarray` / `torch.Tensor` in signatures.
 
 from __future__ import annotations
 
-import os
 import tempfile
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 import torch
+from klogr.path import path_listdir
+from numpy.testing import assert_equal
 from PIL import Image
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
     from jaxtyping import Float, UInt8
+
+
+@pytest.fixture
+def empty_temp_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Check that an in-memory constructor leaves no temporary image."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    yield
+    assert_equal(path_listdir(tmp_path, include_private=True), [])
 
 
 @pytest.fixture(scope="session")
@@ -69,35 +81,26 @@ def mid_rgb_tensor(
 @pytest.fixture(scope="session")
 def mid_rgb_path(
     mid_rgb_np: UInt8[np.ndarray, "256 256 3"],
-) -> Iterator[str]:
+    tmp_path_factory: pytest.TempPathFactory,
+) -> str:
     """`mid_rgb_np` saved to a temp PNG. Cleaned up after the session."""
-    fd, path = tempfile.mkstemp(suffix=".png", prefix="pixelcache_test_")
-    os.close(fd)
+    path = tmp_path_factory.mktemp("images") / "mid.png"
     Image.fromarray(mid_rgb_np).save(path)
-    yield path
-    if os.path.exists(path):
-        os.unlink(path)
+    return str(path)
 
 
 @pytest.fixture(scope="session")
 def large_rgb_jpg(
     large_rgb_np: UInt8[np.ndarray, "2048 2048 3"],
-) -> Iterator[str]:
+    tmp_path_factory: pytest.TempPathFactory,
+) -> str:
     """`large_rgb_np` saved as a JPEG (quality 95) for read-image perf tests."""
-    fd, path = tempfile.mkstemp(suffix=".jpg", prefix="pixelcache_test_")
-    os.close(fd)
+    path = tmp_path_factory.mktemp("images") / "large.jpg"
     Image.fromarray(large_rgb_np).save(path, quality=95)
-    yield path
-    if os.path.exists(path):
-        os.unlink(path)
+    return str(path)
 
 
 @pytest.fixture
-def tmp_png_path() -> Iterator[str]:
+def tmp_png_path(tmp_path: Path) -> str:
     """Fresh empty `.png` temp path per test. The test owns writing it."""
-    fd, path = tempfile.mkstemp(suffix=".png", prefix="pixelcache_test_")
-    os.close(fd)
-    os.unlink(path)  # caller writes
-    yield path
-    if os.path.exists(path):
-        os.unlink(path)
+    return str(tmp_path / "image.png")

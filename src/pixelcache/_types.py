@@ -4,24 +4,18 @@ These are content-addressable value types (`@dataclass` via pydantic).
 Each one is independently hashable and pairs with HashableImage for
 mask / crop / point operations.
 
-`Points.to_mask()` constructs a `HashableImage` — that creates a
-genuine import cycle (core.py → _types.py → core.py.HashableImage).
-The resolution uses a documented function-local import (see
-`Points.to_mask`).
+Resolve the image class through the package when methods run so that
+image and geometry types can refer to each other during initialization.
 """
-
-from typing import TYPE_CHECKING
 
 import numpy as np
 from jaxtyping import Float
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
 
+import pixelcache
 from pixelcache._collections import HashableDict
 from pixelcache.tools.image import ImageSize
-
-if TYPE_CHECKING:
-    from pixelcache.core import HashableImage
 
 
 @dataclass(config=ConfigDict(extra="forbid"), kw_only=True)
@@ -143,9 +137,9 @@ class ImageCrop:
 
     def __call__(
         self,
-        image: "HashableImage",
+        image: "pixelcache.HashableImage",
         /,
-    ) -> "HashableImage":
+    ) -> "pixelcache.HashableImage":
         """Return a HashableImage cropped to this rectangle.
 
         Args:
@@ -155,10 +149,6 @@ class ImageCrop:
             New HashableImage containing only the cropped region.
 
         """
-        # Documented circular import: HashableImage lives in pixelcache.core
-        # which imports _types.py for BoundingBox / Points type annotations.
-        from pixelcache.core import HashableImage
-
         image_pil = image.pil_view()
         normalized = self.is_normalized()
         h = image_pil.height if normalized else 1
@@ -167,7 +157,7 @@ class ImageCrop:
         top = round(self.top * h)
         width = round((self.right - self.left) * w)
         height = round((self.bottom - self.top) * h)
-        return HashableImage(
+        return pixelcache.HashableImage(
             image_pil.crop((left, top, left + width, top + height))
         )
 
@@ -408,19 +398,15 @@ class Points:
     image_size: ImageSize
     """The size of the image in which the points are located in case the points are not normalized."""
 
-    def to_mask(self) -> "HashableImage":
+    def to_mask(self) -> "pixelcache.HashableImage":
         """Convert the points to a uint8 mask of size `image_size`."""
-        # Documented circular import: HashableImage lives in pixelcache.core
-        # which imports _types.py for BoundingBox / Points type annotations.
-        from pixelcache.core import HashableImage
-
         mask = np.zeros(
             (self.image_size.height, self.image_size.width), dtype=np.uint8
         )
         xy = self.xy
         for point in xy:
             mask[int(point[1]), int(point[0])] = 255
-        return HashableImage(mask)
+        return pixelcache.HashableImage(mask)
 
     def clip_to_image_bounds(self, image_size: ImageSize) -> "Points":
         """Clip points to stay within the specified image bounds.

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 import torch
+from numpy.testing import assert_, assert_equal
 from PIL import Image
 from torch.utils.data import DataLoader
 
@@ -34,6 +35,7 @@ def test_persistent_workers_reproduce_the_requested_epoch(
     *,
     compact: bool,
 ) -> None:
+    """Reproduce serial crops and order across worker epochs."""
     dataset = ImageDataset(
         _examples(tmp_path),
         [ImageSize(height=16, width=16)],
@@ -58,27 +60,32 @@ def test_persistent_workers_reproduce_the_requested_epoch(
         sampler.set_epoch(epoch)
         observed = {}
         for parallel, reference in zip(workers, serial, strict=True):
-            assert parallel["caption"] == reference["caption"]
-            assert torch.equal(parallel["image"], reference["image"])
+            assert_equal(parallel["caption"], reference["caption"])
+            torch.testing.assert_close(
+                parallel["image"], reference["image"], rtol=0, atol=0
+            )
             if compact:
-                assert parallel["image"].dtype == torch.uint8
-                assert "mask" not in parallel
+                assert_equal(parallel["image"].dtype, torch.uint8)
+                assert_("mask" not in parallel)
             else:
-                assert torch.equal(parallel["mask"], reference["mask"])
+                torch.testing.assert_close(
+                    parallel["mask"], reference["mask"], rtol=0, atol=0
+                )
             for caption, image in zip(
                 parallel["caption"], parallel["image"], strict=True
             ):
                 observed[caption] = image.numpy().tobytes()
-        assert len(observed) == len(dataset)
+        assert_equal(len(observed), len(dataset))
         epochs.append(observed)
-    assert epochs[0] != epochs[1]
-    assert epochs[0] == epochs[2]
+    assert_(epochs[0] != epochs[1])
+    assert_equal(epochs[0], epochs[2])
 
 
 @pytest.mark.parametrize("mapped", [False, True])
 def test_concurrent_writers_publish_one_reusable_entry(
     tmp_path: Path, *, mapped: bool
 ) -> None:
+    """Publish one valid entry when several writers miss the same key."""
     sample = _examples(tmp_path)[0]
     sizes = [ImageSize(height=16, width=16)]
     cache = tmp_path / "cache"
@@ -95,14 +102,15 @@ def test_concurrent_writers_publish_one_reusable_entry(
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(read_cached) for _ in range(4)]
         for future in futures:
-            assert future.result() == expected.numpy().tobytes()
+            assert_equal(future.result(), expected.numpy().tobytes())
     files = [path for path in cache.rglob("*") if path.is_file()]
-    assert len(files) == 1
+    assert_equal(len(files), 1)
     fresh = ImageDataset([sample], sizes, cache_dir=cache, mmap_cache=mapped)
-    assert torch.equal(fresh[0]["image"], expected)
+    torch.testing.assert_close(fresh[0]["image"], expected, rtol=0, atol=0)
 
 
 def test_manual_shards_share_order_and_step_count(tmp_path: Path) -> None:
+    """Keep distributed shards aligned even for partial batches."""
     dataset = ImageDataset(
         _examples(tmp_path), [ImageSize(height=16, width=16)]
     )
@@ -119,7 +127,7 @@ def test_manual_shards_share_order_and_step_count(tmp_path: Path) -> None:
             )
             for rank in range(2)
         ]
-        assert len(ranks[0]) == len(ranks[1]) == (1 if drop_last else 2)
+        assert_(len(ranks[0]) == len(ranks[1]) == (1 if drop_last else 2))
         combined = [
             batch for step in zip(*ranks, strict=True) for batch in step
         ]
@@ -128,4 +136,4 @@ def test_manual_shards_share_order_and_step_count(tmp_path: Path) -> None:
             if drop_last
             else [*global_batches, global_batches[0]]
         )
-        assert combined == expected
+        assert_equal(combined, expected)

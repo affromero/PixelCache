@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 import torch
+from numpy.testing import assert_, assert_equal
 from PIL import Image
 from torch.utils.data import DataLoader
 
@@ -37,30 +38,31 @@ def _save_solid_png(
 
 
 def test_choose_bucket_selects_nearest_log_aspect_with_stable_ties() -> None:
+    """Resolve equal aspect ratio distances by bucket order."""
     portrait = ImageSize(height=64, width=32)
     landscape = ImageSize(height=32, width=64)
     square = ImageSize(height=48, width=48)
 
-    assert (
+    assert_equal(
         choose_bucket(
             ImageSize(height=100, width=100),
             [portrait, landscape],
-        )
-        == 0
+        ),
+        0,
     )
-    assert (
+    assert_equal(
         choose_bucket(
             ImageSize(height=100, width=100),
             [landscape, portrait],
-        )
-        == 0
+        ),
+        0,
     )
-    assert (
+    assert_equal(
         choose_bucket(
             ImageSize(height=120, width=55),
             [landscape, square, portrait],
-        )
-        == 2
+        ),
+        2,
     )
 
     with pytest.raises(ValueError, match="non-empty"):
@@ -73,6 +75,7 @@ def test_exif_orientation_swaps_header_and_keeps_image_mask_aligned(
     # Stored pixels: height=20, width=40 with a bright top-left quadrant.
     # EXIF orientation 6 rotates 90 degrees clockwise -> oriented size (40, 20)
     # and the bright quadrant moves to the top-right.
+    """Apply the image orientation to its mask before resizing."""
     raw_rgb = np.zeros((20, 40, 3), dtype=np.uint8)
     raw_rgb[:10, :20, :] = 255
     raw_mask = np.zeros((20, 40), dtype=np.uint8)
@@ -90,8 +93,12 @@ def test_exif_orientation_swaps_header_and_keeps_image_mask_aligned(
         mask_path, quality=100, subsampling=0, exif=exif
     )
 
-    assert read_image_header_size(img_path) == ImageSize(height=40, width=20)
-    assert read_image_header_size(mask_path) == ImageSize(height=40, width=20)
+    assert_equal(
+        read_image_header_size(img_path), ImageSize(height=40, width=20)
+    )
+    assert_equal(
+        read_image_header_size(mask_path), ImageSize(height=40, width=20)
+    )
 
     buckets = [
         ImageSize(height=20, width=40),
@@ -101,16 +108,16 @@ def test_exif_orientation_swaps_header_and_keeps_image_mask_aligned(
         [ImageSample(path=img_path, caption="rot", mask_path=mask_path)],
         buckets,
     )
-    assert ds.bucket_indices == (1,)
+    assert_equal(ds.bucket_indices, (1,))
     item = ds[0]
-    assert item["image"].shape == (3, 40, 20)
-    assert item["mask"].shape == (1, 40, 20)
-    assert item["has_mask"] is True
+    assert_equal(item["image"].shape, (3, 40, 20))
+    assert_equal(item["mask"].shape, (1, 40, 20))
+    assert_(item["has_mask"] is True)
     # After 90 deg CW rotation, bright region occupies rows 0..20, cols 10..20.
-    assert float(item["image"][:, 2:18, 12:18].mean()) > 0.9
-    assert float(item["image"][:, 2:18, 2:8].mean()) < 0.1
-    assert bool(item["mask"][0, 2:18, 12:18].all())
-    assert not bool(item["mask"][0, 2:18, 2:8].any())
+    assert_(float(item["image"][:, 2:18, 12:18].mean()) > 0.9)
+    assert_(float(item["image"][:, 2:18, 2:8].mean()) < 0.1)
+    assert_(bool(item["mask"][0, 2:18, 12:18].all()))
+    assert_(not bool(item["mask"][0, 2:18, 2:8].any()))
 
 
 @pytest.mark.parametrize("flip", [0.0, 1.0])
@@ -118,6 +125,7 @@ def test_exif_orientation_swaps_header_and_keeps_image_mask_aligned(
 def test_byte_images_share_cached_crops_and_skip_placeholder_masks(
     tmp_path: Path, flip: float, *, mapped: bool
 ) -> None:
+    """Match float crops from the same cache without allocating dummy masks."""
     path = tmp_path / "gradient.png"
     rgb = np.arange(24 * 48 * 3).reshape(24, 48, 3).astype(np.uint8)
     Image.fromarray(rgb).save(path)
@@ -146,12 +154,12 @@ def test_byte_images_share_cached_crops_and_skip_placeholder_masks(
     )
     batch = next(iter(DataLoader(compact, batch_size=2)))
     original = next(iter(DataLoader(regular, batch_size=2)))
-    assert len(list(cache.glob("*.pcmap" if mapped else "*.npz"))) == 1
-    assert "mask" not in batch
-    assert not batch["has_mask"].any()
-    assert batch["caption"] == original["caption"]
-    assert batch["image"].dtype == torch.uint8
-    assert batch["image"].untyped_storage().nbytes() == 2 * 3 * 16 * 16
+    assert_equal(len(list(cache.glob("*.pcmap" if mapped else "*.npz"))), 1)
+    assert_("mask" not in batch)
+    assert_(not batch["has_mask"].any())
+    assert_equal(batch["caption"], original["caption"])
+    assert_equal(batch["image"].dtype, torch.uint8)
+    assert_equal(batch["image"].untyped_storage().nbytes(), 2 * 3 * 16 * 16)
     torch.testing.assert_close(batch["image"].float() / 255, original["image"])
     stats = (0.5, 0.5, 0.5)
     torch.testing.assert_close(
@@ -163,6 +171,7 @@ def test_byte_images_share_cached_crops_and_skip_placeholder_masks(
 def test_byte_images_preserve_single_column_masks_when_flipped(
     tmp_path: Path,
 ) -> None:
+    """Flip a one-column mask without losing its width dimension."""
     path = tmp_path / "single.png"
     Image.fromarray(np.array([[0], [255]], dtype=np.uint8)).save(path)
     samples = [ImageSample(path=path, mask_path=path, caption="line")]
@@ -170,9 +179,11 @@ def test_byte_images_preserve_single_column_masks_when_flipped(
     item = ImageDataset(
         samples, sizes, output_dtype=torch.uint8, flip_probability=1.0
     )[0]
-    assert item["has_mask"]
-    assert item["mask"].tolist() == [[[False], [True]]]
-    assert torch.equal(item["mask"], item["image"][:1] > 127)
+    assert_(item["has_mask"])
+    assert_equal(item["mask"].tolist(), [[[False], [True]]])
+    torch.testing.assert_close(
+        item["mask"], item["image"][:1] > 127, rtol=0, atol=0
+    )
     with pytest.raises(ValueError, match="include_mask"):
         ImageDataset(samples, sizes, include_mask=False)
     with pytest.raises(ValueError, match="output_dtype"):
@@ -180,6 +191,7 @@ def test_byte_images_preserve_single_column_masks_when_flipped(
 
 
 def test_indexing_rejects_mismatched_mask_dimensions(tmp_path: Path) -> None:
+    """Reject image and mask pairs with different source dimensions."""
     img_path = tmp_path / "img.png"
     mask_path = tmp_path / "mask.png"
     _save_solid_png(img_path, 24, 32, (10, 20, 30))
@@ -193,6 +205,7 @@ def test_indexing_rejects_mismatched_mask_dimensions(tmp_path: Path) -> None:
 
 
 def test_grayscale_rgba_and_8bit_mask_threshold(tmp_path: Path) -> None:
+    """Convert grayscale and alpha images to RGB and threshold byte masks."""
     gray_path = tmp_path / "gray.png"
     rgba_path = tmp_path / "rgba.png"
     mask_path = tmp_path / "mask.png"
@@ -219,27 +232,28 @@ def test_grayscale_rgba_and_8bit_mask_threshold(tmp_path: Path) -> None:
     )
 
     gray_item = ds[0]
-    assert gray_item["image"].shape == (3, 16, 16)
-    assert gray_item["image"].dtype == torch.float32
+    assert_equal(gray_item["image"].shape, (3, 16, 16))
+    assert_equal(gray_item["image"].dtype, torch.float32)
     torch.testing.assert_close(
         gray_item["image"],
         torch.full((3, 16, 16), 100.0 / 255.0),
     )
-    assert gray_item["has_mask"] is True
-    assert not bool(gray_item["mask"][0, :, :8].any())
-    assert bool(gray_item["mask"][0, :, 8:].all())
+    assert_(gray_item["has_mask"] is True)
+    assert_(not bool(gray_item["mask"][0, :, :8].any()))
+    assert_(bool(gray_item["mask"][0, :, 8:].all()))
 
     rgba_item = ds[1]
-    assert rgba_item["image"].shape == (3, 16, 16)
-    assert float(rgba_item["image"][0].mean()) == pytest.approx(1.0)
-    assert float(rgba_item["image"][1:].mean()) == pytest.approx(0.0)
-    assert rgba_item["has_mask"] is False
-    assert bool(rgba_item["mask"].all())
+    assert_equal(rgba_item["image"].shape, (3, 16, 16))
+    assert_(float(rgba_item["image"][0].mean()) == pytest.approx(1.0))
+    assert_(float(rgba_item["image"][1:].mean()) == pytest.approx(0.0))
+    assert_(rgba_item["has_mask"] is False)
+    assert_(bool(rgba_item["mask"].all()))
 
 
 def test_exact_deduplication_preserves_distinct_captions_and_masks(
     tmp_path: Path,
 ) -> None:
+    """Deduplicate only samples whose pixels, caption and mask all match."""
     img_one = tmp_path / "one.png"
     img_copy = tmp_path / "one_copy.png"
     mask_one = tmp_path / "m1.png"
@@ -270,11 +284,12 @@ def test_exact_deduplication_preserves_distinct_captions_and_masks(
         [ImageSize(height=16, width=16)],
         deduplicate=True,
     )
-    assert len(ds) == 4
-    assert [s.caption for s in ds.samples] == ["cat", "dog", "cat", "cat"]
+    assert_equal(len(ds), 4)
+    assert_equal([s.caption for s in ds.samples], ["cat", "dog", "cat", "cat"])
 
 
 def test_live_source_mutation_raises_even_with_cache(tmp_path: Path) -> None:
+    """Detect source edits before serving stale pixels."""
     img_path = tmp_path / "live.png"
     cache_dir = tmp_path / "cache"
     _save_solid_png(img_path, 16, 16, (10, 20, 30))
@@ -295,6 +310,7 @@ def test_live_source_mutation_raises_even_with_cache(tmp_path: Path) -> None:
 def test_bucket_sampler_dataloader_collation_and_reproducibility(
     tmp_path: Path,
 ) -> None:
+    """Reproduce bucket order across loaders for the same epoch."""
     samples: list[ImageSample] = []
     for idx in range(3):
         p = tmp_path / f"land_{idx}.png"
@@ -326,8 +342,12 @@ def test_bucket_sampler_dataloader_collation_and_reproducibility(
         flip_probability=0.5,
     )
 
-    assert torch.equal(ds[0]["image"], ds[(0, 0)]["image"])
-    assert torch.equal(ds[0]["mask"], ds[(0, 0)]["mask"])
+    torch.testing.assert_close(
+        ds[0]["image"], ds[(0, 0)]["image"], rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        ds[0]["mask"], ds[(0, 0)]["mask"], rtol=0, atol=0
+    )
 
     sampler_full = BucketBatchSampler(
         ds,
@@ -336,7 +356,7 @@ def test_bucket_sampler_dataloader_collation_and_reproducibility(
         drop_last=False,
         seed=13,
     )
-    assert len(sampler_full) == 3
+    assert_equal(len(sampler_full), 3)
 
     sampler_drop = BucketBatchSampler(
         ds,
@@ -345,7 +365,7 @@ def test_bucket_sampler_dataloader_collation_and_reproducibility(
         drop_last=True,
         seed=13,
     )
-    assert len(sampler_drop) == 2
+    assert_equal(len(sampler_drop), 2)
 
     loader = DataLoader(ds, batch_sampler=sampler_full, num_workers=0)
     batches_e0_first = list(loader)
@@ -356,24 +376,30 @@ def test_bucket_sampler_dataloader_collation_and_reproducibility(
     torch.manual_seed(99999)
     batches_e0_second = list(loader)
 
-    assert len(batches_e0_first) == len(batches_e0_second) == 3
+    assert_(len(batches_e0_first) == len(batches_e0_second) == 3)
     for first_batch, second_batch in zip(
         batches_e0_first,
         batches_e0_second,
         strict=True,
     ):
-        assert torch.equal(first_batch["image"], second_batch["image"])
-        assert torch.equal(first_batch["mask"], second_batch["mask"])
-        assert first_batch["caption"] == second_batch["caption"]
-        assert torch.equal(first_batch["has_mask"], second_batch["has_mask"])
-        assert first_batch["image"].dtype == torch.float32
-        assert first_batch["mask"].dtype == torch.bool
-        assert first_batch["image"].shape[-2:] in {(16, 24), (24, 16)}
-        assert (
-            first_batch["mask"].shape[-2:] == first_batch["image"].shape[-2:]
+        torch.testing.assert_close(
+            first_batch["image"], second_batch["image"], rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            first_batch["mask"], second_batch["mask"], rtol=0, atol=0
+        )
+        assert_equal(first_batch["caption"], second_batch["caption"])
+        torch.testing.assert_close(
+            first_batch["has_mask"], second_batch["has_mask"], rtol=0, atol=0
+        )
+        assert_equal(first_batch["image"].dtype, torch.float32)
+        assert_equal(first_batch["mask"].dtype, torch.bool)
+        assert_(first_batch["image"].shape[-2:] in {(16, 24), (24, 16)})
+        assert_equal(
+            first_batch["mask"].shape[-2:], first_batch["image"].shape[-2:]
         )
 
     sampler_full.set_epoch(1)
-    assert sampler_full.epoch == 1
+    assert_equal(sampler_full.epoch, 1)
     epoch1_keys = list(sampler_full)
-    assert all(pair[0] == 1 for batch in epoch1_keys for pair in batch)
+    assert_(all(pair[0] == 1 for batch in epoch1_keys for pair in batch))
