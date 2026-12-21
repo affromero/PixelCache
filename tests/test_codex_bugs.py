@@ -313,8 +313,11 @@ def test_raw_returns_independent_copy() -> None:
     """
     img = HashableImage(np.zeros((16, 16, 3), dtype=np.uint8))
     r = img.raw()
+    assert isinstance(r, np.ndarray)
     r[0, 0, 0] = 99
-    assert img.raw()[0, 0, 0] != 99
+    original = img.raw()
+    assert isinstance(original, np.ndarray)
+    assert original[0, 0, 0] != 99
     assert img.numpy()[0, 0, 0] != 99
 
 

@@ -41,10 +41,10 @@ def crop_from_bbox(
 
     """
     # get min, max from bboxes
-    xmin = min([_bbox[0] for _bbox in bboxes])
-    ymin = min([_bbox[1] for _bbox in bboxes])
-    xmax = max([_bbox[2] for _bbox in bboxes])
-    ymax = max([_bbox[3] for _bbox in bboxes])
+    xmin = min(_bbox[0] for _bbox in bboxes)
+    ymin = min(_bbox[1] for _bbox in bboxes)
+    xmax = max(_bbox[2] for _bbox in bboxes)
+    ymax = max(_bbox[3] for _bbox in bboxes)
     if is_normalized:
         xmin *= image_np.shape[1]
         ymin *= image_np.shape[0]
@@ -89,10 +89,10 @@ def uncrop_from_bbox(
 
     """
     # get min, max from bboxes
-    xmin = min([_bbox[0] for _bbox in bboxes])
-    ymin = min([_bbox[1] for _bbox in bboxes])
-    xmax = max([_bbox[2] for _bbox in bboxes])
-    ymax = max([_bbox[3] for _bbox in bboxes])
+    xmin = min(_bbox[0] for _bbox in bboxes)
+    ymin = min(_bbox[1] for _bbox in bboxes)
+    xmax = max(_bbox[2] for _bbox in bboxes)
+    ymax = max(_bbox[3] for _bbox in bboxes)
     out_image = base_image.copy()
     image_size = ImageSize.from_image(base_image)
     height = image_size.height

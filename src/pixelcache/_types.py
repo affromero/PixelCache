@@ -16,7 +16,6 @@ import numpy as np
 from jaxtyping import Float
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
-from torchvision.transforms import functional as TF
 
 from pixelcache._collections import HashableDict
 from pixelcache.tools.image import ImageSize
@@ -160,30 +159,17 @@ class ImageCrop:
         # which imports _types.py for BoundingBox / Points type annotations.
         from pixelcache.core import HashableImage
 
-        # `TF.crop(img, top, left, height, width)` — height/width, NOT
-        # bottom/right. The pre-fix version passed bottom/right and
-        # also passed the HashableImage object (not image_pil) in the
-        # normalized branch.
-        image_pil = image.pil()
-        if self.is_normalized():
-            h = image_pil.height
-            w = image_pil.width
-            cropped = TF.crop(
-                image_pil,
-                round(self.top * h),
-                round(self.left * w),
-                round((self.bottom - self.top) * h),
-                round((self.right - self.left) * w),
-            )
-        else:
-            cropped = TF.crop(
-                image_pil,
-                round(self.top),
-                round(self.left),
-                round(self.bottom - self.top),
-                round(self.right - self.left),
-            )
-        return HashableImage(cropped)
+        image_pil = image.pil_view()
+        normalized = self.is_normalized()
+        h = image_pil.height if normalized else 1
+        w = image_pil.width if normalized else 1
+        left = round(self.left * w)
+        top = round(self.top * h)
+        width = round((self.right - self.left) * w)
+        height = round((self.bottom - self.top) * h)
+        return HashableImage(
+            image_pil.crop((left, top, left + width, top + height))
+        )
 
 
 @dataclass(config=ConfigDict(extra="forbid"), frozen=True)

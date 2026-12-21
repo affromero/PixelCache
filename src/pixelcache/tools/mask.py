@@ -1,4 +1,4 @@
-from typing import Any, Literal, cast, overload
+from typing import Any, Literal, overload
 
 import cv2
 import numpy as np
@@ -23,8 +23,9 @@ logger = get_logger()
 
 @overload
 def remove_disconnected_regions(
-    mask: Bool[np.ndarray, "h w"],
-    area_thresh: float,
+    masks: Bool[np.ndarray, "h w"],
+    area_thresh: float | list[float] = 0.0,
+    /,
 ) -> Bool[np.ndarray, "h w"]: ...
 
 
@@ -32,6 +33,7 @@ def remove_disconnected_regions(
 def remove_disconnected_regions(
     masks: list[Bool[np.ndarray, "h w"]],
     area_thresh: float | list[float] = 0.0,
+    /,
 ) -> list[Bool[np.ndarray, "h w"]]: ...
 
 
@@ -41,39 +43,17 @@ def remove_disconnected_regions(
     area_thresh: float | list[float] = 0.0,
     /,
 ) -> list[Bool[np.ndarray, "h w"]] | Bool[np.ndarray, "h w"]:
-    """Remove disconnected regions from a mask or a list of masks based on an.
-
-        area threshold.
-
-    Args:
-        masks (Union[np.array, List[np.array]]): A boolean numpy array or a
-            list of boolean numpy arrays representing masks.
-        area_thresh (Union[float, List[float]]): A float or a list of floats
-            specifying the area threshold for removing disconnected regions.
-            Each float represents the minimum area size to keep a region.
-
-    Returns:
-        Union[np.array, List[np.array]]: A boolean numpy array or a list of
-            boolean numpy arrays with disconnected regions removed. If the
-            area of a disconnected region in the mask is less than the area
-            threshold, that region is removed from the mask.
-
-    """
-    if isinstance(masks, Bool[np.ndarray, "h w"]):
-        masks = [masks]
-    if isinstance(area_thresh, float) and area_thresh == 0.0:
-        return masks[0]
-    if isinstance(area_thresh, float):
-        area_thresh_list: list[float] = [area_thresh] * len(masks)
-    elif isinstance(area_thresh, list) and len(area_thresh) != len(masks):
-        msg = (
-            "if area_thresh is a list, it must be the same length as the masks"
-        )
-        raise ValueError(
-            msg,
-        )
+    """Filter masks while preserving the input's array or list shape."""
+    if area_thresh == 0.0:
+        return masks
+    items = [masks] if isinstance(masks, np.ndarray) else masks
+    if isinstance(area_thresh, list):
+        if len(area_thresh) != len(items):
+            msg = "area_thresh must have one entry per mask"
+            raise ValueError(msg)
+        area_thresh_list = area_thresh
     else:
-        area_thresh_list: list[float] = area_thresh  # type: ignore[no-redef]
+        area_thresh_list = [area_thresh] * len(items)
 
     if any(i >= 1.0 or i < 0 for i in area_thresh_list):
         msg = "area_thresh should be between 0 and 1, just a percentage of the total area"
@@ -82,7 +62,7 @@ def remove_disconnected_regions(
         )
 
     fine_masks: list[Bool[np.ndarray, "h w"]] = []
-    for mask, area_rel in zip(masks, area_thresh_list, strict=False):
+    for mask, area_rel in zip(items, area_thresh_list, strict=True):
         mask_removed: Bool[np.ndarray, "h w"] = remove_small_regions(
             mask,
             area_thresh=area_rel,
@@ -94,7 +74,7 @@ def remove_disconnected_regions(
             mode="islands",
         )[0]
         fine_masks.append(mask_removed)
-    if len(fine_masks) == 1:
+    if isinstance(masks, np.ndarray):
         return fine_masks[0]
     return fine_masks
 
@@ -262,10 +242,10 @@ def mask2bbox(
         ]
     if merge and len(bboxes) > 0:
         # get min and max
-        xmin = min([_bbox[0] for _bbox in bboxes])
-        ymin = min([_bbox[1] for _bbox in bboxes])
-        xmax = max([_bbox[2] for _bbox in bboxes])
-        ymax = max([_bbox[3] for _bbox in bboxes])
+        xmin = min(_bbox[0] for _bbox in bboxes)
+        ymin = min(_bbox[1] for _bbox in bboxes)
+        xmax = max(_bbox[2] for _bbox in bboxes)
+        ymax = max(_bbox[3] for _bbox in bboxes)
         bboxes = [(xmin, ymin, xmax, ymax)]
     return [
         (
@@ -660,17 +640,18 @@ def mask_blend(
     """
     is_mask_binary = mask.ndim == 2
     if not is_mask_binary:
-        blend = alpha * mask + (1 - alpha) * image
-        blend = np.clip(blend, 0, 255).astype(np.uint8)
+        mixed = alpha * mask + (1 - alpha) * image
+        blend = np.clip(mixed, 0, 255).astype(np.uint8)
     else:
         blend = image.copy()
-        blend[~mask.astype(bool)] = image[~mask.astype(bool)] * alpha
+        background = ~mask.astype(bool)
+        blend[background] = image[background] * alpha
         blend = np.clip(blend, 0, 255).astype(np.uint8)
     if with_bbox:
         # draw bbox
         binary_mask = to_binary(mask) if not is_mask_binary else mask
 
-        blend = draw_bbox(
+        annotated = draw_bbox(
             blend,
             mask2bbox(
                 binary_mask,
@@ -680,7 +661,8 @@ def mask_blend(
                 area_threshold=0.0,
             ),
         )
-    return cast(np.ndarray, blend)
+        return np.asarray(annotated)
+    return blend
 
 
 @jaxtyped(typechecker=beartype)
@@ -838,6 +820,26 @@ def align_masks(
     return aligned_indexes, indexes
 
 
+@overload
+def mask_iou(
+    mask1: Bool[np.ndarray, "m n h w"],
+    mask2: Bool[np.ndarray, "m n h w"],
+    /,
+    *,
+    just_intersection: bool = False,
+) -> Float[np.ndarray, "n n"]: ...
+
+
+@overload
+def mask_iou(
+    mask1: Bool[torch.Tensor, "m n h w"],
+    mask2: Bool[torch.Tensor, "m n h w"],
+    /,
+    *,
+    just_intersection: bool = False,
+) -> Float[torch.Tensor, "n n"]: ...
+
+
 @jaxtyped(typechecker=beartype)
 def mask_iou(
     mask1: Bool[np.ndarray | torch.Tensor, "m n h w"],
@@ -846,51 +848,61 @@ def mask_iou(
     *,
     just_intersection: bool = False,
 ) -> Float[np.ndarray | torch.Tensor, "n n"]:
-    """Calculate the Intersection over Union (IoU) of two binary mask arrays.
+    """Compute pairwise overlap with mask2 rows and mask1 columns.
 
-    This function computes the IoU, a measure of overlap, between two binary
-        mask arrays. The masks represent objects in an image. Optionally, it
-        can return only the intersection value instead of the IoU.
-
-    Args:
-        mask1 (np.ndarray): Binary array representing the first object mask
-            in the image.
-        mask2 (np.ndarray): Binary array representing the second object mask
-            in the image.
-        just_intersection (bool, optional): Flag to return only the
-            intersection value. If False, the function returns the IoU.
-            Defaults to False.
-
-    Returns:
-        float: IoU value between the two masks if 'just_intersection' is
-            False. If 'just_intersection' is True, returns the intersection
-            value.
-
+    For stacks of masks, matrix multiplication avoids a temporary
+    (n, n, h, w) array. Float32 counts are exact through 2**24 pixels.
+    Keep the boolean reduction for larger images and small stacks.
     """
-    # Calculate IoU between two masks
     if mask1.shape != mask2.shape:
         msg = f"mask1 and mask2 must have the same shape. {mask1.shape} and {mask2.shape}"
-        raise ValueError(
-            msg,
-        )
-    if type(mask1) is not type(mask2):
-        msg = "mask1 and mask2 type must be the same"
-        raise TypeError(msg)
-
-    if isinstance(mask1, torch.Tensor):
-        mask2_tp = mask2.transpose(0, 1)
-        intersection = torch.logical_and(mask1, mask2_tp).sum(dim=(2, 3))
-        union = torch.logical_or(mask1, mask2_tp).sum(dim=(2, 3))
-    else:
-        mask2_tp = mask2.transpose(1, 0, 2, 3)
-        intersection = np.logical_and(mask1, mask2_tp).sum(axis=(2, 3))
-        union = np.logical_or(mask1, mask2_tp).sum(axis=(2, 3))
-    if (union == 0).any():
-        intersection[union == 0] = 0
-        union[union == 0] = 1
-    if just_intersection:
-        return intersection.float()
-    return intersection / union
+        raise ValueError(msg)
+    batches, count, height, width = mask1.shape
+    pixels = height * width
+    pairwise = batches == 1 and count >= 8 and pixels <= 2**24
+    if isinstance(mask1, torch.Tensor) and isinstance(mask2, torch.Tensor):
+        if (
+            pairwise
+            and mask1.device.type in {"cpu", "cuda"}
+            and torch.get_float32_matmul_precision() == "highest"
+        ):
+            with torch.autocast(device_type=mask1.device.type, enabled=False):
+                left = mask1.reshape(count, pixels).float()
+                right = mask2.reshape(count, pixels).float()
+                product = right @ left.T
+            if just_intersection:
+                return product
+            overlap = product.long()
+            total = right.sum(1).long()[:, None] + left.sum(1).long() - overlap
+        else:
+            other = mask2.transpose(0, 1)
+            overlap = torch.logical_and(mask1, other).sum(dim=(2, 3))
+            if just_intersection:
+                return overlap.float()
+            total = torch.logical_or(mask1, other).sum(dim=(2, 3))
+        return overlap / total.clamp_min(1)
+    if isinstance(mask1, np.ndarray) and isinstance(mask2, np.ndarray):
+        if pairwise:
+            a = mask1.reshape(count, pixels).astype(np.float32)
+            b = mask2.reshape(count, pixels).astype(np.float32)
+            counts = b @ a.T
+            if just_intersection:
+                return counts
+            intersection = counts.astype(np.int64)
+            union = (
+                b.sum(1, dtype=np.int64)[:, None]
+                + a.sum(1, dtype=np.int64)
+                - intersection
+            )
+        else:
+            transposed = mask2.transpose(1, 0, 2, 3)
+            intersection = np.logical_and(mask1, transposed).sum(axis=(2, 3))
+            if just_intersection:
+                return intersection.astype(np.float32)
+            union = np.logical_or(mask1, transposed).sum(axis=(2, 3))
+        return intersection / np.maximum(union, 1)
+    msg = "mask1 and mask2 type must be the same"
+    raise TypeError(msg)
 
 
 @jaxtyped(typechecker=beartype)

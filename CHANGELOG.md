@@ -64,11 +64,9 @@ breaks explicitly.
 ### Breaking API removals
 
 - `pixelcache/main.py` is **deleted**. The canonical import path was always
-  `from pixelcache import ...`; the `pixelcache.main` submodule had zero
-  Hax-CV callers and only two internal consumers (README + an example),
-  both updated.
+  `from pixelcache import ...`. The README and example now use that path.
 - `MAX_IMG_CACHE` is no longer exported.
-- 22 `HashableImage` methods with zero callers in Hax-CV are removed:
+- Removed 22 unused `HashableImage` methods.
   `is_empty`, `flip_lr`, `to_space_color`, `compress_image` (method form),
   `merge_rgb`, `group_regions_binary`, `draw_points`, `draw_bbox`,
   `get_canny_edge`, `differential_mask`, `draw_lines`, `draw_text`,
@@ -122,9 +120,7 @@ breaks explicitly.
   (HashableImage), `pixelcache/_collections.py` (HashableDict +
   HashableList), `pixelcache/_types.py` (BoundingBox + ImageCrop + Points),
   and `pixelcache/data/palette.py` (the 768-line color table).
-- Hax-CV's forbidden-pattern set applies inside pixelcache during this
-  refactor (see `pixelcache/CLAUDE.md`). Suppression count dropped: 11
-  fewer `# type: ignore` markers.
+- Removed 11 `# type: ignore` markers.
 - `tools/utils.py` shrank from 875 → 69 lines after the palette extract.
   `tools/image.py` from 1428 → 945 after deleting orphaned utilities.
   `tools/mask.py` from 1297 → 962.
