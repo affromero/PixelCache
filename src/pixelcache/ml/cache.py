@@ -71,8 +71,10 @@ def load_mapped(
         data.close()
         msg = f"Mapped cache checksum mismatch in {target}"
         raise CacheCorruptionError(msg)
-    pixels = np.ndarray((*shape, 3), np.uint8, data, _HEADER_SIZE)
-    mask = (
+    pixels: UInt8[np.ndarray, "*dims 3"] = np.ndarray(
+        (*shape, 3), np.uint8, data, _HEADER_SIZE
+    )
+    mask: Bool[np.ndarray, "*dims"] | None = (
         np.ndarray(shape, np.bool_, data, _HEADER_SIZE + 3 * count)
         if has_mask
         else None

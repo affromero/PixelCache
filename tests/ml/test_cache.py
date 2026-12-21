@@ -97,6 +97,8 @@ def test_mapped_reads_are_private_and_detect_damaged_entries(
     first = cache.load(key)
     assert first is not None
     assert first[1] is not None
+    assert first[0].shape == image.shape
+    assert first[1].shape == mask.shape
     torch.from_numpy(first[0]).zero_()
     first[1][:] = False
     second = cache.load(key)
