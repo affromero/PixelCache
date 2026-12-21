@@ -443,17 +443,17 @@ def reduce_masks(
     # num_objects = len(bboxes)
     if number_of_objects == -1:
         if verbose:
-            logger.debug(f"Found {num_objects-1} objects.")
+            logger.debug(f"Found {num_objects - 1} objects.")
     elif num_objects >= number_of_objects + 1:  # +1 for the background
         if verbose:
             logger.debug(
-                f"Found {num_objects-1} objects, but only {number_of_objects} are allowed. Keeping the {number_of_objects} largest objects.",
+                f"Found {num_objects - 1} objects, but only {number_of_objects} are allowed. Keeping the {number_of_objects} largest objects.",
             )
         # only keep the largest objects
         mask_np = keep_n_largest_components(mask_np, n=number_of_objects)
     elif verbose:
         logger.error(
-            f"Found {num_objects-1} objects, and only {number_of_objects} are allowed.",
+            f"Found {num_objects - 1} objects, and only {number_of_objects} are allowed.",
         )
     # separate the connectedcomponent in different masks
     mask_segm: UInt8[np.ndarray, "h w"] = cv2.connectedComponentsWithStats(

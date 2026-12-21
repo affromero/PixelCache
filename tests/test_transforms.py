@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    import numpy as np
-    from jaxtyping import UInt8
+import numpy as np
 
-from pixelcache import HashableImage, ImageSize
+from pixelcache import HashableImage, ImageSize, Points
+
+if TYPE_CHECKING:
+    from jaxtyping import UInt8
 
 
 def test_resize_changes_size(
@@ -79,6 +80,35 @@ def test_save_then_load_round_trip(
     # Round-trip preserves shape (PNG is lossless for uint8).
     assert loaded.size() == src.size()
     # Values match exactly through PNG.
-    import numpy as np
-
     assert np.array_equal(loaded.numpy(), src.numpy())
+
+
+def test_crop_from_points_and_mask_share_margin_and_bounds() -> None:
+    pixels = np.arange(16 * 16 * 3, dtype=np.uint8).reshape(16, 16, 3)
+    image = HashableImage(pixels)
+    points = Points(
+        points=np.array([[4, 3], [13, 12]], dtype=np.float32),
+        is_normalized=False,
+        image_size=image.size(),
+    )
+    mask = points.to_mask()
+    tight = image.crop_from_mask(mask, merge=True)
+    padded = image.crop_from_points(points, 0.25, merge=True)
+    assert np.array_equal(tight.numpy(), pixels[3:12, 4:13])
+    assert np.array_equal(padded.numpy(), pixels[1:14, 2:15])
+    assert padded == image.crop_from_mask(
+        mask, margin=0.25, merge=True, normalized=True
+    )
+
+
+def test_square_mask_can_merge_disjoint_regions_with_margin() -> None:
+    mask = np.zeros((16, 16), dtype=bool)
+    mask[3:7, 4:8] = True
+    mask[9:13, 10:14] = True
+    image = HashableImage(mask)
+    separate = image.mask2squaremask(0.0, verbose=False)
+    merged = image.mask2squaremask(margin=0.25, merge=True)
+    expected = np.zeros_like(mask)
+    expected[1:14, 2:15] = True
+    assert not separate.numpy()[7, 8]
+    assert np.array_equal(merged.numpy(), expected)

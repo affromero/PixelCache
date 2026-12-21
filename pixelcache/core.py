@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import (
     Any,
     Literal,
-    ParamSpec,
     TypeVar,
     cast,
 )
@@ -52,8 +51,6 @@ from pixelcache.tools.mask import (
 )
 from pixelcache.tools.text import create_text
 
-PCropArgs = ParamSpec("PCropArgs")
-PSquareMaskArgs = ParamSpec("PSquareMaskArgs")
 P_PathStr = TypeVar("P_PathStr", bound=Path | str)
 
 VALID_IMAGES = Literal["pil", "numpy", "torch"]
@@ -674,7 +671,9 @@ class HashableImage:
 
         """
         output: tuple[torch.Tensor, torch.Tensor, torch.Tensor] = (
-            self.tensor().unique(return_counts=True, return_inverse=True, sorted=True)
+            self.tensor().unique(
+                return_counts=True, return_inverse=True, sorted=True
+            )
         )
         _unique = output[0].tolist()
         _indices = output[1]
@@ -1673,32 +1672,29 @@ class HashableImage:
     def crop_from_mask(
         self,
         mask: "HashableImage",
-        *args: PCropArgs.args,
-        **kwargs: PCropArgs.kwargs,
+        margin: float = 0.0,
+        *,
+        normalized: bool = False,
+        merge: bool = False,
+        verbose: bool = False,
+        closing: tuple[int, int] = (0, 0),
+        opening: tuple[int, int] = (0, 0),
+        area_threshold: float = 0.0,
+        number_of_objects: int = -1,
     ) -> "HashableImage":
-        """Crop an image based on a provided mask image.
-
-        Args:
-            mask (HashableImage): The mask image used for cropping. It
-                should be of the same size as the input image.
-            **kwargs: Additional keyword arguments that can be passed to the
-                cropping function. These could include parameters like
-                'border' for additional padding or 'interpolation' for
-                resizing method.
-
-        Returns:
-            HashableImage: A new HashableImage object that is the result of
-                cropping the original image based on the provided mask. It
-                will have the same dimensions as the mask image.
-
-        """
-        kwargs.setdefault("verbose", False)
+        """Crop to the mask bounds with an optional fractional margin."""
         return HashableImage(
             crop_from_mask(
                 self.to_rgb().numpy(),
                 mask.to_binary().numpy(),
-                *args,
-                **kwargs,
+                margin=margin,
+                normalized=normalized,
+                merge=merge,
+                verbose=verbose,
+                closing=closing,
+                opening=opening,
+                area_threshold=area_threshold,
+                number_of_objects=number_of_objects,
             )
         )
 
@@ -1706,13 +1702,28 @@ class HashableImage:
     def crop_from_points(
         self,
         points: "Points",
-        *args: PCropArgs.args,
-        **kwargs: PCropArgs.kwargs,
+        margin: float = 0.0,
+        *,
+        normalized: bool = False,
+        merge: bool = False,
+        verbose: bool = False,
+        closing: tuple[int, int] = (0, 0),
+        opening: tuple[int, int] = (0, 0),
+        area_threshold: float = 0.0,
+        number_of_objects: int = -1,
     ) -> "HashableImage":
-        """Crop an image based on the provided points."""
-        # convert points to mask first
-        mask = points.to_mask()
-        return self.crop_from_mask(mask, *args, **kwargs)
+        """Crop to the bounds of the points using their binary mask."""
+        return self.crop_from_mask(
+            points.to_mask(),
+            margin=margin,
+            normalized=normalized,
+            merge=merge,
+            verbose=verbose,
+            closing=closing,
+            opening=opening,
+            area_threshold=area_threshold,
+            number_of_objects=number_of_objects,
+        )
 
     @jaxtyped(typechecker=beartype)
     def crop_from_bbox(
@@ -1876,28 +1887,27 @@ class HashableImage:
     @jaxtyped(typechecker=beartype)
     def mask2squaremask(
         self,
-        *args: PSquareMaskArgs.args,
-        **kwargs: PSquareMaskArgs.kwargs,
+        margin: float,
+        *,
+        merge: bool = False,
+        verbose: bool = True,
+        closing: tuple[int, int] = (0, 0),
+        opening: tuple[int, int] = (0, 0),
+        area_threshold: float = 0.0,
+        number_of_objects: int = -1,
     ) -> "HashableImage":
-        """Convert the mask of a HashableImage object to a square mask.
-
-        This method uses the mask2squaremask function from the image_tools
-            module to convert the mask of the HashableImage object to a
-            square mask.
-
-        Args:
-            self (HashableImage): The HashableImage object for which the
-                mask needs to be converted to a square mask.
-            **kwargs: Additional keyword arguments that can be passed to the
-                mask2squaremask function from the image_tools module.
-
-        Returns:
-            HashableImage: A new HashableImage object with the square mask
-                generated from the original mask.
-
-        """
+        """Fill the mask's bounding boxes with the requested margin."""
         return HashableImage(
-            mask2squaremask(self.to_binary().numpy(), *args, **kwargs)
+            mask2squaremask(
+                self.to_binary().numpy(),
+                margin=margin,
+                merge=merge,
+                verbose=verbose,
+                closing=closing,
+                opening=opening,
+                area_threshold=area_threshold,
+                number_of_objects=number_of_objects,
+            )
         )
 
     @jaxtyped(typechecker=beartype)
