@@ -1,12 +1,13 @@
 """EXIF-aware image/mask I/O, hashing, and deterministic cover resizing."""
 
 import hashlib
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
 import torch
 from beartype import beartype
-from jaxtyping import Bool, UInt8, jaxtyped
+from jaxtyping import Bool, Float, UInt8, jaxtyped
 from klogr.path import path_exists, path_open, path_stat
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict
@@ -20,6 +21,53 @@ MASK_UINT8_THRESHOLD = 128
 IMAGE_INTERPOLATION = "uint8_bilinear_antialias"
 MASK_INTERPOLATION = "nearest-exact"
 _HASH_CHUNK_BYTES = 65536
+
+
+def validate_loader_output(
+    output_dtype: torch.dtype,
+    *,
+    include_mask: bool = True,
+    mask_paths: Iterable[Path | str | None] = (),
+) -> None:
+    """Reject options that would silently discard masks or change precision."""
+    if output_dtype not in (torch.float32, torch.uint8):
+        msg = "output_dtype must be torch.float32 or torch.uint8"
+        raise ValueError(msg)
+    if not isinstance(include_mask, bool):
+        msg = "include_mask must be a boolean"
+        raise TypeError(msg)
+    if not include_mask and any(path is not None for path in mask_paths):
+        msg = "include_mask=False cannot be used with mask_path"
+        raise ValueError(msg)
+
+
+@jaxtyped(typechecker=beartype)
+def rgb_tensor(
+    frames: UInt8[np.ndarray, "*batch h w 3"]
+    | UInt8[torch.Tensor, "*batch 3 h w"],
+    output_dtype: torch.dtype,
+) -> Float[torch.Tensor, "*batch 3 h w"] | UInt8[torch.Tensor, "*batch 3 h w"]:
+    """Convert channels-last arrays or channels-first decoder tensors."""
+    if isinstance(frames, np.ndarray):
+        # Flips have negative strides. Copy byte crops that would otherwise
+        # retain the entire resized image or clip through a small view.
+        cropped = (
+            isinstance(frames.base, np.ndarray)
+            and frames.base.nbytes > frames.nbytes
+        )
+        if any(stride < 0 for stride in frames.strides) or (
+            output_dtype == torch.uint8
+            and (cropped or not frames.flags.c_contiguous)
+        ):
+            frames = frames.copy()
+        pixels = torch.from_numpy(frames).movedim(-1, -3)
+    else:
+        pixels = frames
+    if output_dtype == torch.uint8:
+        return pixels
+    return pixels.to(
+        dtype=torch.float32, memory_format=torch.contiguous_format
+    ).div_(255.0)
 
 
 class SourceFileChangedError(RuntimeError):

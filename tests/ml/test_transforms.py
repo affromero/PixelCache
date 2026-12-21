@@ -45,7 +45,7 @@ def test_resize_batch_preserves_dtype_device_and_gradients(
     assert out_masks.dtype == torch.bool
     assert out_masks.device == masks.device
 
-    out_images.float().sum().backward()
+    torch.autograd.backward(out_images.float().sum())
     assert images.grad is not None
     assert images.grad.dtype == dtype
     assert bool(torch.isfinite(images.grad).all())
@@ -108,7 +108,7 @@ def test_resize_crop_batch_and_normalize_preserve_gradients(
     assert normalized.dtype == dtype
     assert normalized.device == images.device
 
-    normalized.float().square().mean().backward()
+    torch.autograd.backward(normalized.float().square().mean())
     assert images.grad is not None
     assert images.grad.dtype == dtype
     assert bool(torch.isfinite(images.grad).all())
@@ -126,6 +126,39 @@ def test_normalize_batch_computes_exact_channel_statistics() -> None:
         dtype=torch.float32,
     )
     torch.testing.assert_close(out, expected)
+
+
+@pytest.mark.parametrize(
+    "dtype", [None, torch.float16, torch.bfloat16, torch.float64]
+)
+def test_normalization_scales_bytes_before_channel_statistics(
+    dtype: torch.dtype | None,
+) -> None:
+    pixels = torch.arange(256, dtype=torch.uint8).reshape(1, 1, 16, 16)
+    images = pixels.expand(2, 3, 16, 16).transpose(2, 3)
+    before = images.clone()
+    mean = [0.1, 0.4, 0.6]
+    std = [0.2, 0.8, 0.3]
+    output = normalize_batch(images, mean, std, dtype=dtype)
+    precision = dtype or torch.float32
+    reference = before.to(precision) / 255
+    reference = (
+        reference - torch.tensor(mean, dtype=precision)[None, :, None, None]
+    ) / torch.tensor(std, dtype=precision)[None, :, None, None]
+    torch.testing.assert_close(output, reference)
+    assert torch.equal(images, before)
+
+
+def test_normalization_preserves_input_and_gradient_across_dtypes() -> None:
+    images = torch.rand(2, 1, 8, 8, requires_grad=True)
+    before = images.detach().clone()
+    output = normalize_batch(images, [0.5], [0.25], dtype=torch.float64)
+    torch.autograd.backward(output.sum())
+    torch.testing.assert_close(output, (before.double() - 0.5) / 0.25)
+    torch.testing.assert_close(images.grad, torch.full_like(images, 4))
+    assert torch.equal(images, before)
+    with pytest.raises(ValueError, match="dtype"):
+        normalize_batch(images, [0.5], [0.25], dtype=torch.uint8)
 
 
 def test_transforms_validate_inputs() -> None:
@@ -173,7 +206,7 @@ def test_transforms_preserve_cuda_device_and_reject_mismatch() -> None:
     )
     assert normalized.device.type == "cuda"
     assert normalized.dtype == torch.float16
-    normalized.float().sum().backward()
+    torch.autograd.backward(normalized.float().sum())
     assert images.grad is not None
     assert images.grad.device.type == "cuda"
 

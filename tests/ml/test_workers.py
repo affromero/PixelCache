@@ -7,6 +7,7 @@ from threading import Barrier
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import torch
 from PIL import Image
 from torch.utils.data import DataLoader
@@ -27,8 +28,11 @@ def _examples(root: Path) -> list[ImageSample]:
     return samples
 
 
+@pytest.mark.parametrize("compact", [False, True])
 def test_persistent_workers_reproduce_the_requested_epoch(
     tmp_path: Path,
+    *,
+    compact: bool,
 ) -> None:
     dataset = ImageDataset(
         _examples(tmp_path),
@@ -37,6 +41,8 @@ def test_persistent_workers_reproduce_the_requested_epoch(
         seed=19,
         random_crop=True,
         flip_probability=0.5,
+        output_dtype=torch.uint8 if compact else torch.float32,
+        include_mask=not compact,
     )
     sampler = BucketBatchSampler(dataset, batch_size=2, seed=47)
     workers = DataLoader(
@@ -54,7 +60,11 @@ def test_persistent_workers_reproduce_the_requested_epoch(
         for parallel, reference in zip(workers, serial, strict=True):
             assert parallel["caption"] == reference["caption"]
             assert torch.equal(parallel["image"], reference["image"])
-            assert torch.equal(parallel["mask"], reference["mask"])
+            if compact:
+                assert parallel["image"].dtype == torch.uint8
+                assert "mask" not in parallel
+            else:
+                assert torch.equal(parallel["mask"], reference["mask"])
             for caption, image in zip(
                 parallel["caption"], parallel["image"], strict=True
             ):

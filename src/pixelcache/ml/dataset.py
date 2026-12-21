@@ -13,6 +13,7 @@ from beartype import beartype
 from jaxtyping import Bool, Float, UInt8, jaxtyped
 from pydantic import BaseModel, ConfigDict
 from torch.utils.data import Dataset, Sampler
+from typing_extensions import NotRequired
 
 from pixelcache.ml.cache import CacheKey, PreprocessedCache
 from pixelcache.ml.geometry import (
@@ -27,8 +28,10 @@ from pixelcache.ml.io import (
     decode_rgb_uint8,
     read_image_header_size,
     resize_cover_arrays,
+    rgb_tensor,
     sha256_file,
     stat_file_fingerprint,
+    validate_loader_output,
     verify_file_fingerprint,
 )
 from pixelcache.tools.image import ImageSize
@@ -47,8 +50,8 @@ class ImageSample(BaseModel):
 class DatasetItem(TypedDict):
     """Collated-friendly CPU sample returned by `ImageDataset.__getitem__`."""
 
-    image: Float[torch.Tensor, "3 h w"]
-    mask: Bool[torch.Tensor, "1 h w"]
+    image: Float[torch.Tensor, "3 h w"] | UInt8[torch.Tensor, "3 h w"]
+    mask: NotRequired[Bool[torch.Tensor, "1 h w"]]
     caption: str
     has_mask: bool
 
@@ -126,6 +129,8 @@ class ImageDataset(Dataset[DatasetItem]):
         seed: int = 0,
         random_crop: bool = False,
         flip_probability: float = 0.0,
+        output_dtype: torch.dtype = torch.float32,
+        include_mask: bool = True,
     ) -> None:
         """Index samples into aspect-ratio buckets.
 
@@ -142,6 +147,8 @@ class ImageDataset(Dataset[DatasetItem]):
                 within the resized cover image; otherwise center crop.
             flip_probability: Probability in `[0.0, 1.0]` of horizontal flip
                 applied jointly to image and mask.
+            output_dtype: CPU RGB as float32 in [0, 1] or uint8 in [0, 255].
+            include_mask: Set to False to omit the mask key for unmasked data.
 
         Raises:
             ValueError: If `buckets` is empty or invalid, `seed` or
@@ -149,6 +156,13 @@ class ImageDataset(Dataset[DatasetItem]):
                 not match its image.
 
         """
+        validate_loader_output(
+            output_dtype,
+            include_mask=include_mask,
+            mask_paths=(sample.mask_path for sample in samples),
+        )
+        self._output_dtype = output_dtype
+        self._include_mask = include_mask
         if not buckets:
             msg = "buckets must be non-empty"
             raise ValueError(msg)
@@ -329,8 +343,8 @@ class ImageDataset(Dataset[DatasetItem]):
                 `(epoch, sample_index)` tuple.
 
         Returns:
-            `DatasetItem` with CPU `float32` CHW `image` in `[0, 1]`, `bool`
-            `1HW` `mask`, `caption`, and `has_mask`.
+            CPU CHW RGB image, caption, has_mask and, when enabled, a
+            boolean 1HW mask.
 
         Raises:
             TypeError: If `index` is neither an `int` nor a `(int, int)` tuple.
@@ -414,30 +428,19 @@ class ImageDataset(Dataset[DatasetItem]):
             if cropped_mask is not None:
                 cropped_mask = cropped_mask[:, ::-1]
 
-        image_tensor = (
-            torch.from_numpy(
-                np.ascontiguousarray(cropped_image.transpose(2, 0, 1))
-            ).to(dtype=torch.float32)
-            / 255.0
+        item = DatasetItem(
+            image=rgb_tensor(cropped_image, self._output_dtype),
+            caption=record.sample.caption,
+            has_mask=cropped_mask is not None,
         )
         if cropped_mask is not None:
-            mask_tensor = torch.from_numpy(
-                np.ascontiguousarray(cropped_mask[None, :, :])
-            )
-            has_mask = True
-        else:
-            mask_tensor = torch.ones(
+            item["mask"] = torch.from_numpy(cropped_mask.copy()).unsqueeze(0)
+        elif self._include_mask:
+            item["mask"] = torch.ones(
                 (1, target.height, target.width),
                 dtype=torch.bool,
             )
-            has_mask = False
-
-        return DatasetItem(
-            image=image_tensor,
-            mask=mask_tensor,
-            caption=record.sample.caption,
-            has_mask=has_mask,
-        )
+        return item
 
 
 class _BucketDataset(Protocol):

@@ -18,6 +18,7 @@ from pixelcache import (
     ImageSize,
     SourceFileChangedError,
     choose_bucket,
+    normalize_batch,
 )
 from pixelcache.ml.io import EXIF_ORIENTATION_TAG, read_image_header_size
 
@@ -110,6 +111,67 @@ def test_exif_orientation_swaps_header_and_keeps_image_mask_aligned(
     assert float(item["image"][:, 2:18, 2:8].mean()) < 0.1
     assert bool(item["mask"][0, 2:18, 12:18].all())
     assert not bool(item["mask"][0, 2:18, 2:8].any())
+
+
+@pytest.mark.parametrize("flip", [0.0, 1.0])
+def test_byte_images_share_cached_crops_and_skip_placeholder_masks(
+    tmp_path: Path, flip: float
+) -> None:
+    path = tmp_path / "gradient.png"
+    rgb = np.arange(24 * 48 * 3).reshape(24, 48, 3).astype(np.uint8)
+    Image.fromarray(rgb).save(path)
+    samples = [ImageSample(path=path, caption=str(i)) for i in range(2)]
+    buckets = [ImageSize(height=16, width=16)]
+    cache = tmp_path / "cache"
+    compact = ImageDataset(
+        samples,
+        buckets,
+        cache_dir=cache,
+        random_crop=True,
+        flip_probability=flip,
+        output_dtype=torch.uint8,
+        include_mask=False,
+    )
+    regular = ImageDataset(
+        samples,
+        buckets,
+        cache_dir=cache,
+        random_crop=True,
+        flip_probability=flip,
+    )
+    batch = next(iter(DataLoader(compact, batch_size=2)))
+    original = next(iter(DataLoader(regular, batch_size=2)))
+    assert len(list(cache.glob("*.npz"))) == 1
+    assert "mask" not in batch
+    assert not batch["has_mask"].any()
+    assert batch["caption"] == original["caption"]
+    assert batch["image"].dtype == torch.uint8
+    assert batch["image"].untyped_storage().nbytes() == 2 * 3 * 16 * 16
+    torch.testing.assert_close(batch["image"].float() / 255, original["image"])
+    stats = (0.5, 0.5, 0.5)
+    torch.testing.assert_close(
+        normalize_batch(batch["image"], stats, stats),
+        normalize_batch(original["image"], stats, stats),
+    )
+
+
+def test_byte_images_preserve_single_column_masks_when_flipped(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "single.png"
+    Image.fromarray(np.array([[0], [255]], dtype=np.uint8)).save(path)
+    samples = [ImageSample(path=path, mask_path=path, caption="line")]
+    sizes = [ImageSize(height=2, width=1)]
+    item = ImageDataset(
+        samples, sizes, output_dtype=torch.uint8, flip_probability=1.0
+    )[0]
+    assert item["has_mask"]
+    assert item["mask"].tolist() == [[[False], [True]]]
+    assert torch.equal(item["mask"], item["image"][:1] > 127)
+    with pytest.raises(ValueError, match="include_mask"):
+        ImageDataset(samples, sizes, include_mask=False)
+    with pytest.raises(ValueError, match="output_dtype"):
+        ImageDataset(samples, sizes, output_dtype=torch.int16)
 
 
 def test_indexing_rejects_mismatched_mask_dimensions(tmp_path: Path) -> None:
